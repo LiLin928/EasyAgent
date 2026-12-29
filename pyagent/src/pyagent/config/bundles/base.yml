@@ -1,0 +1,34 @@
+# base bundle：共享核心（对应 dsh dsh-base）。
+# 层叠顺序：base → sandbox → web → profile patch → home patch → --patch overlay
+#
+# 注意（整块替换约束）：patch 对某条目的 config 是**整块替换**而不是深合并，
+# 所以这里的每个 config 都写完整字段，profile 层覆盖时也要复述完整配置。
+
+- insert:
+    - id: kernel
+      name: pyagent.examples.kernel_plugin
+      config: {}
+    - id: session
+      name: pyagent.session.plugin
+      config:
+        root: ./sessions
+    - id: llm
+      name: pyagent.llm.plugin
+      config:
+        provider: deepseek
+        model: deepseek-chat
+    - id: tools
+      name: pyagent.tools.plugin
+      config:
+        mode: native
+    - id: agent
+      name: pyagent.agent.plugin
+      config:
+        maxParallelToolCalls: 4
+        maxTurns: 20
+    - id: prompt
+      name: pyagent.prompt.plugin
+      config: {}
+    - id: skill
+      name: pyagent.skill.plugin
+      config: {}

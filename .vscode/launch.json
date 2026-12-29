@@ -1,0 +1,50 @@
+{
+    // 使用 IntelliSense 了解相关属性。
+    // 悬停以查看现有属性的描述。
+    // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "pyagent: attach (web)",
+            // 先手动起进程：uv run python -m pyagent.cli --web --debug --port 9909
+            // 该进程会在 127.0.0.1:5678 等 VS Code 连上来
+            "type": "debugpy",
+            "request": "attach",
+            "connect": {
+                "host": "127.0.0.1",
+                "port": 5678
+            },
+            "justMyCode": false
+        },
+        {
+            "name": "pyagent: launch (web)",
+            // 直接 F5：起 web + 自动挂 debugger（内部就是 --debug）
+            "type": "debugpy",
+            "request": "launch",
+            "module": "pyagent.cli",
+            "args": ["--web", "--debug", "--port", "9909"],
+            "cwd": "${workspaceFolder}/pyagent",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "pyagent: launch (task)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "pyagent.cli",
+            "args": [
+                "--task",
+                "用 read_file 读 pyproject.toml"
+            ],
+            "cwd": "${workspaceFolder}/pyagent",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "Python Debugger: Python File",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}"
+        }
+    ]
+}

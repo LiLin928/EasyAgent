@@ -1,0 +1,16 @@
+# sandbox bundle：沙箱 + 审批 + 文件系统（可选增强）。
+
+- insert:
+    - id: sandbox
+      name: pyagent.sandbox.plugin
+      config:
+        mode: workspace-write
+    - id: approval
+      name: pyagent.approval.plugin
+      config:
+        policy: ask
+        ask_tools: [bash, write_file]
+    - id: fs
+      name: pyagent.fs.plugin
+      config:
+        sandbox: true

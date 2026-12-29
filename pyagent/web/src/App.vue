@@ -1,0 +1,320 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import {
+  EventStream,
+  postPrompt,
+  postApproval,
+  postCancel,
+  fetchSession,
+  fetchTrace,
+  fetchAgents,
+  type StreamHandlers,
+} from './api'
+import { reduce, foldEvents, type ConversationNode } from './reducer'
+import { traceRows, filterRows } from './trace'
+
+const nodes = ref<ConversationNode[]>([])
+const input = ref('')
+const status = ref<'idle' | 'running'>('idle')
+const pendingApproval = ref<any | null>(null)
+
+// ---- 多智能体：A/B 选择 ----
+const agents = ref<string[]>([])
+const activeAgent = ref<string>('A')
+
+// ---- 轨迹面板状态 ----
+const events = ref<any[]>([])            // 原始会话事件（轨迹面板用）
+const traceCollapsed = ref(false)
+const traceTab = ref<'events' | 'context' | 'logs'>('events')
+const filterType = ref('')
+const filterText = ref('')
+const expandedSeq = ref<number | null>(null)
+const contextData = ref<{ messages: any[]; stats: any } | null>(null)
+const contextLoading = ref(false)
+
+const eventTypes = computed(() => {
+  const seen: Record<string, true> = {}
+  for (const e of events.value) seen[e.type] = true
+  return Object.keys(seen).sort()
+})
+const rows = computed(() =>
+  filterRows(traceRows(events.value), { type: filterType.value, text: filterText.value }),
+)
+function toggleExpand(seq: number) {
+  expandedSeq.value = expandedSeq.value === seq ? null : seq
+}
+async function loadContext() {
+  contextLoading.value = true
+  try {
+    contextData.value = await fetchTrace(activeAgent.value || undefined)
+  } finally {
+    contextLoading.value = false
+  }
+}
+function switchTab(t: 'events' | 'context' | 'logs') {
+  traceTab.value = t
+  if (t === 'context') void loadContext()
+}
+
+let stream: EventStream | null = null
+let streamingText = ref('')
+let streamingActive = ref(false)
+
+const handlers: StreamHandlers = {
+  onSession(event: any) {
+    // 多 agent：只处理当前选中 agent 的事件
+    if (event.session_id && activeAgent.value && event.session_id !== activeAgent.value) return
+    // 轨迹面板：追加原始事件
+    events.value = [...events.value, event]
+    if (event.type === 'assistant/message') {
+      // 落定的最终文本 → 替换临时流式节点
+      streamingActive.value = false
+      streamingText.value = ''
+    }
+    nodes.value = reduce(nodes.value, event)
+    if (event.type === 'turn/start') status.value = 'running'
+    if (event.type === 'turn/end') status.value = 'idle'
+  },
+  onApproval(approval: any) {
+    pendingApproval.value = approval
+  },
+  onChunk(chunk: any) {
+    if (chunk.agent_id && activeAgent.value && chunk.agent_id !== activeAgent.value) return
+    if (chunk.type === 'reasoning') return // 推理增量暂不显示在对话气泡
+    streamingActive.value = true
+    if (chunk.text) streamingText.value += chunk.text
+  },
+}
+
+async function send() {
+  const text = input.value.trim()
+  if (!text) return
+  input.value = ''
+  await postPrompt(text, activeAgent.value || undefined)
+}
+
+async function answer(approval: any, outcome: string) {
+  await postApproval(approval.id, outcome)
+  pendingApproval.value = null
+}
+
+async function cancel() {
+  await postCancel(activeAgent.value || undefined)
+}
+
+async function switchAgent() {
+  // 切换 agent：关流 → 清状态 → 拉该 agent 会话 → 重连 SSE
+  if (stream) stream.close()
+  nodes.value = []
+  events.value = []
+  streamingActive.value = false
+  streamingText.value = ''
+  pendingApproval.value = null
+  const initial = await fetchSession(activeAgent.value || undefined)
+  events.value = initial
+  nodes.value = foldEvents(initial)
+  const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
+  stream = new EventStream(handlers)
+  stream.connect(lastSeq)
+}
+
+onMounted(async () => {
+  // 拉 agent 列表（A/B）；默认选 A
+  try {
+    const ids = await fetchAgents()
+    if (ids.length) {
+      agents.value = ids
+      if (!ids.includes(activeAgent.value)) activeAgent.value = ids[0]
+    }
+  } catch {
+    // 单 agent 环境（旧接口）→ 保持默认
+  }
+  // 刷新恢复：从 /api/session 拉全量事件 → 折叠 → 从最后 seq 开始 SSE
+  const initial = await fetchSession(activeAgent.value || undefined)
+  events.value = initial
+  nodes.value = foldEvents(initial)
+  const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
+  stream = new EventStream(handlers)
+  stream.connect(lastSeq)
+})
+
+onUnmounted(() => {
+  stream?.close()
+})
+</script>
+
+<template>
+  <div class="layout">
+    <!-- 左：对话 -->
+    <div class="app">
+      <header>
+        <h1>pyagent</h1>
+        <span class="status" :class="status">{{ status }}</span>
+        <select v-if="agents.length > 1" v-model="activeAgent" @change="switchAgent" class="agent-select">
+          <option v-for="a in agents" :key="a" :value="a">智能体 {{ a }}</option>
+        </select>
+        <button v-if="status === 'running'" @click="cancel">取消</button>
+        <button class="trace-toggle" @click="traceCollapsed = !traceCollapsed">
+          轨迹 {{ traceCollapsed ? '▸' : '◂' }}
+        </button>
+      </header>
+
+      <main class="conversation">
+        <div v-for="n in nodes" :key="n.seq" class="node" :class="n.kind">
+          <template v-if="n.kind === 'user'">
+            <div class="bubble user">{{ n.text }}</div>
+          </template>
+          <template v-else-if="n.kind === 'assistant'">
+            <div class="bubble assistant">{{ n.text }}</div>
+          </template>
+          <template v-else-if="n.kind === 'tool'">
+            <div class="card tool" :class="{ error: n.isError }">
+              <div class="tool-name">{{ n.name }}</div>
+              <pre class="tool-args">{{ n.args }}</pre>
+              <pre v-if="n.result" class="tool-result">{{ n.result }}</pre>
+            </div>
+          </template>
+        </div>
+
+        <div v-if="streamingActive" class="node assistant">
+          <div class="bubble assistant streaming">{{ streamingText }}</div>
+        </div>
+      </main>
+
+      <div v-if="pendingApproval" class="approval-modal">
+        <div class="approval-box">
+          <h3>审批请求</h3>
+          <p>{{ pendingApproval.subject }} — {{ pendingApproval.reason }}</p>
+          <div class="actions">
+            <button @click="answer(pendingApproval, 'allowed-once')">允许一次</button>
+            <button @click="answer(pendingApproval, 'rejected')">拒绝</button>
+          </div>
+        </div>
+      </div>
+
+      <footer class="composer">
+        <input
+          v-model="input"
+          placeholder="输入消息…"
+          @keydown.enter="send"
+        />
+        <button @click="send">发送</button>
+      </footer>
+    </div>
+
+    <!-- 右：运行轨迹面板（可折叠） -->
+    <aside class="trace-panel" :class="{ collapsed: traceCollapsed }">
+      <div v-if="!traceCollapsed" class="trace-inner">
+        <div class="trace-head">
+          <strong>运行轨迹</strong>
+          <span class="trace-sub">{{ events.length }} 事件</span>
+        </div>
+        <div class="trace-tabs">
+          <button :class="{ active: traceTab === 'events' }" @click="switchTab('events')">事件</button>
+          <button :class="{ active: traceTab === 'context' }" @click="switchTab('context')">上下文</button>
+          <button :class="{ active: traceTab === 'logs' }" @click="switchTab('logs')">日志</button>
+        </div>
+
+        <!-- tab: 事件 -->
+        <div v-if="traceTab === 'events'" class="trace-body">
+          <div class="trace-filters">
+            <select v-model="filterType">
+              <option value="">全部类型</option>
+              <option v-for="t in eventTypes" :key="t" :value="t">{{ t }}</option>
+            </select>
+            <input v-model="filterText" placeholder="过滤文本…" />
+          </div>
+          <div v-for="r in rows" :key="r.seq" class="trace-row" @click="toggleExpand(r.seq)">
+            <div class="trace-line">
+              <span class="trace-seq">#{{ r.seq }}</span>
+              <span class="trace-type" :data-type="r.type">{{ r.type }}</span>
+              <span class="trace-summary">{{ r.summary }}</span>
+            </div>
+            <pre v-if="expandedSeq === r.seq" class="trace-json">{{
+              JSON.stringify(events.find((e) => e.seq === r.seq), null, 2)
+            }}</pre>
+          </div>
+          <div v-if="!rows.length" class="trace-empty">暂无事件</div>
+        </div>
+
+        <!-- tab: 上下文 -->
+        <div v-else-if="traceTab === 'context'" class="trace-body">
+          <button class="trace-btn" :disabled="contextLoading" @click="loadContext">
+            {{ contextLoading ? '加载中…' : '刷新上下文' }}
+          </button>
+          <div v-if="contextData" class="context-stats">
+            events: {{ contextData.stats?.events ?? 0 }} · messages: {{ contextData.messages.length }}
+          </div>
+          <div v-for="(m, i) in contextData?.messages || []" :key="i" class="ctx-msg">
+            <div class="ctx-role">{{ m.role }}</div>
+            <pre class="ctx-content">{{ JSON.stringify(m.content, null, 2) }}</pre>
+          </div>
+          <div v-if="contextData && !contextData.messages.length" class="trace-empty">空上下文</div>
+        </div>
+
+        <!-- tab: 日志 -->
+        <div v-else class="trace-body">
+          <p class="trace-hint">
+            后端日志写在 <code>pyagent/pyagent.log</code>（控制台同步输出）。<br />
+            终端里可 <code>tail -f pyagent.log</code> 或用编辑器打开。
+          </p>
+        </div>
+      </div>
+      <div v-else class="trace-collapsed-label" @click="traceCollapsed = false">轨迹</div>
+    </aside>
+  </div>
+</template>
+
+<style scoped>
+.layout { display: flex; height: 100vh; font-family: system-ui, sans-serif; }
+.app { flex: 1; min-width: 0; max-width: 820px; margin: 0 auto; padding: 0 12px; display: flex; flex-direction: column; }
+header { display: flex; gap: 8px; align-items: center; padding: 8px 0; }
+header h1 { font-size: 20px; margin: 0; }
+.status.running { color: #b45309; }
+.agent-select { font-size: 13px; padding: 2px 6px; }
+.trace-toggle { margin-left: auto; }
+.conversation { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+.node.user .bubble { background: #dbeafe; align-self: flex-end; }
+.node.assistant .bubble { background: #f3f4f6; }
+.bubble { padding: 8px 12px; border-radius: 8px; white-space: pre-wrap; }
+.card.tool { border: 1px solid #ddd; border-radius: 6px; padding: 6px 10px; }
+.card.tool.error { border-color: #dc2626; }
+.tool-name { font-weight: 600; }
+pre { margin: 4px 0; padding: 4px; background: #fafafa; overflow-x: auto; }
+.approval-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; }
+.approval-box { background: white; padding: 16px; border-radius: 8px; min-width: 320px; }
+.composer { display: flex; gap: 8px; padding: 8px 0; }
+.composer input { flex: 1; padding: 8px; }
+
+/* 轨迹面板 */
+.trace-panel { border-left: 1px solid #e5e7eb; background: #fafafa; width: 420px; max-width: 45vw; display: flex; flex-direction: column; overflow: hidden; }
+.trace-panel.collapsed { width: 28px; }
+.trace-collapsed-label { writing-mode: vertical-rl; text-align: center; padding: 12px 0; cursor: pointer; color: #6b7280; font-size: 13px; user-select: none; }
+.trace-inner { display: flex; flex-direction: column; height: 100%; }
+.trace-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px 4px; }
+.trace-sub { color: #6b7280; font-size: 12px; }
+.trace-tabs { display: flex; gap: 4px; padding: 0 10px 6px; border-bottom: 1px solid #e5e7eb; }
+.trace-tabs button { border: 1px solid #ddd; background: #fff; padding: 2px 10px; font-size: 12px; cursor: pointer; border-radius: 4px; }
+.trace-tabs button.active { background: #111827; color: #fff; border-color: #111827; }
+.trace-body { flex: 1; overflow-y: auto; padding: 8px 10px; }
+.trace-filters { display: flex; gap: 6px; margin-bottom: 6px; }
+.trace-filters select, .trace-filters input { font-size: 12px; padding: 2px 6px; }
+.trace-filters input { flex: 1; }
+.trace-row { border-bottom: 1px solid #eee; padding: 3px 0; cursor: pointer; }
+.trace-line { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+.trace-seq { color: #9ca3af; font-family: monospace; min-width: 30px; }
+.trace-type { color: #6b21a8; font-family: monospace; font-size: 11px; }
+.trace-type[data-type="tool/call"], .trace-type[data-type="tool/result"] { color: #0e7490; }
+.trace-type[data-type="user/message"] { color: #0369a1; }
+.trace-type[data-type="assistant/message"] { color: #15803d; }
+.trace-type[data-type="turn/end"] { color: #b45309; }
+.trace-summary { color: #374151; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trace-json { font-size: 11px; max-height: 260px; overflow: auto; background: #fff; border: 1px solid #e5e7eb; }
+.trace-empty { color: #9ca3af; font-size: 12px; padding: 12px 0; text-align: center; }
+.trace-hint { font-size: 12px; color: #6b7280; line-height: 1.6; }
+.trace-btn { font-size: 12px; padding: 2px 10px; cursor: pointer; margin-bottom: 6px; }
+.context-stats { font-size: 11px; color: #6b7280; margin-bottom: 6px; }
+.ctx-msg { margin-bottom: 8px; }
+.ctx-role { font-size: 11px; font-weight: 600; color: #111827; background: #e5e7eb; display: inline-block; padding: 1px 6px; border-radius: 3px; margin-bottom: 2px; }
+.ctx-content { font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+</style>

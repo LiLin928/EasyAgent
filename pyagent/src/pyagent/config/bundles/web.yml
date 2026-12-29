@@ -1,0 +1,12 @@
+# web bundle：Web 服务 + Vue 前端（对应 dsh dsh-web-app）。
+
+- insert:
+    - id: server
+      name: pyagent.server.plugin
+      config:
+        host: 127.0.0.1
+        port: 8000
+    - id: web
+      name: pyagent.examples.web_plugin
+      config:
+        dist: ./web/dist

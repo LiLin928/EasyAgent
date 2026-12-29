@@ -1,0 +1,34 @@
+[project]
+name = "pyagent"
+version = "0.0.0.dev0"
+description = "dsh-lite: a from-scratch Python AI agent harness for learning the DeepSeek Harness design"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.13",
+  "httpx>=0.28",
+  "fastapi>=0.141",
+  "uvicorn>=0.51",
+  "rich>=15.0",
+  "typer>=0.25",
+  "pyyaml>=6.0.5",
+]
+
+[dependency-groups]
+dev = [
+  "debugpy>=1.8.23",
+  "pytest>=8.0",
+  "pytest-asyncio>=0.21",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyagent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]
