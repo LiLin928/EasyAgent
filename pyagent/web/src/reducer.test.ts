@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reduce, foldEvents, textOf, type ConversationNode } from './reducer'
+import { reduce, foldEvents, foldPlanMode, textOf, type ConversationNode } from './reducer'
 
 function ev(type: string, seq: number, data: any) {
   return { type, seq, time: 0, data }
@@ -63,5 +63,26 @@ describe('reducer', () => {
 describe('textOf', () => {
   it('handles UserMessage content array', () => {
     expect(textOf({ content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] })).toBe('ab')
+  })
+})
+
+describe('foldPlanMode', () => {
+  it('defaults to inactive without plan/mode events', () => {
+    expect(foldPlanMode([ev('user/message', 1, {})])).toEqual({ active: false, pending: false, lastNotice: '' })
+  })
+
+  it('folds plan/mode and plan/notice events (last wins)', () => {
+    const events = [
+      ev('plan/mode', 1, { active: true }),
+      ev('plan/notice', 2, { kind: 'info', text: '已进入计划模式' }),
+      ev('plan/mode', 3, { active: false }),
+      ev('plan/mode', 4, { active: true }),
+    ]
+    expect(foldPlanMode(events)).toEqual({ active: true, pending: false, lastNotice: '已进入计划模式' })
+  })
+
+  it('plan events do not create conversation nodes', () => {
+    const nodes = foldEvents([ev('plan/mode', 1, { active: true }), ev('plan/notice', 2, { text: 'x' })])
+    expect(nodes).toHaveLength(0)
   })
 })

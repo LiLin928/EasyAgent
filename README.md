@@ -111,6 +111,10 @@ uv run python -m pyagent.cli --task "用 read_file 读 pyproject.toml，告诉�
 ### 3.2 启动 Web 服务（默认模式）
 
 ```bash
+
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+.\.venv\Scripts\Activate.ps1
+
 uv run python -m pyagent.cli --web --port 8000
 # → http://127.0.0.1:8000  (agents=A,B)
 ```

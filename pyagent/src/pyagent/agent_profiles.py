@@ -39,7 +39,7 @@ PROFILES: tuple[AgentProfile, ...] = (
         id="A",
         model="deepseek-chat",
         cwd="A",
-        allow=("read_file", "write_file", "glob", "grep", "skill", "create_skill"),
+        allow=("read_file", "write_file", "glob", "grep", "skill", "create_skill", "exit_plan_mode"),
         role_prompt=(
             "你是文档/文件智能体（A）。你负责把内容整理成文档文件："
             "使用 read_file / write_file / glob / grep 读写文件。"
@@ -50,7 +50,7 @@ PROFILES: tuple[AgentProfile, ...] = (
         id="B",
         model="deepseek-reasoner",
         cwd="B",
-        allow=("read_file", "write_file", "bash", "glob", "grep", "skill", "create_skill"),
+        allow=("read_file", "write_file", "bash", "glob", "grep", "skill", "create_skill", "exit_plan_mode"),
         role_prompt=(
             "你是编码智能体（B）。你负责编写、修改、调试代码："
             "可以使用 bash 执行命令，使用 read_file / write_file 读写文件。"

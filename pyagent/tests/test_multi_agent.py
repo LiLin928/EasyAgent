@@ -40,6 +40,9 @@ def _world(tmp_path):
     from pyagent.skill.tool import create_skill_tool, skill_tool
     tools.register(skill_tool)
     tools.register(create_skill_tool)
+    # 计划模式插件（提供 exit_plan_mode 工具）；每个 agent 的 allow 白名单必须包含它
+    from pyagent.plan.plugin import PlanPlugin
+    PlanPlugin().apply(ctx, {})
     sp = SystemPromptService(ctx)
     ctx.provide("system_prompt", sp)
     sp.section(PromptSection(name="harness_identity", order=-1000, text="You are a helpful AI assistant."))
@@ -88,6 +91,9 @@ async def test_build_agents_creates_ab_with_restricted_tools(tmp_path):
     assert "bash" in names_b
     for t in ("read_file", "write_file", "glob", "grep", "skill", "create_skill"):
         assert t in names_a and t in names_b
+    # 计划模式的退出工具必须对每个 agent 可见（否则模型无法提交方案评审）
+    assert "exit_plan_mode" in names_a
+    assert "exit_plan_mode" in names_b
 
     # A 直接 execute bash → not available
     out = await tools.execute("bash", {"command": "echo x"}, scope=a)

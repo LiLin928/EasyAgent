@@ -85,12 +85,14 @@ export async function postPrompt(text: string, agent?: string): Promise<void> {
   })
 }
 
-export async function postApproval(id: string, outcome: string): Promise<void> {
-  await fetch(`/api/approval/${encodeURIComponent(id)}`, {
+export async function postApproval(id: string, outcome: string): Promise<boolean> {
+  const res = await fetch(`/api/approval/${encodeURIComponent(id)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ outcome }),
   })
+  const data = await res.json().catch(() => ({}))
+  return data?.ok === true
 }
 
 export async function postCancel(agent?: string): Promise<void> {

@@ -542,3 +542,126 @@ async def test_trace_endpoint_with_agent_query():
         assert r.status_code == 200
         roles = [m["role"] for m in r.json()["messages"]]
         assert "user" in roles
+
+
+# ---------------------------------------------------------------------------
+# 计划模式：/plan 命令入口 + 方案评审 SSE 载荷
+# ---------------------------------------------------------------------------
+
+
+async def test_plan_command_is_consumed_by_server():
+    ctx, agent, adapter = _world()
+    from pyagent.plan.plugin import PlanPlugin
+
+    PlanPlugin().apply(ctx, {})
+    rt = WebRuntime(ctx, agent_id="s1")
+    app = create_app(ctx, rt)
+
+    async with _client(app) as c:
+        r = await c.post("/api/prompt", json={"text": "/plan 给项目加一个 hello.txt"})
+        assert r.status_code == 202
+        assert r.json()["status"] == "plan-command"
+
+    await asyncio.sleep(0.1)
+    types = [e.type for e in agent.session.log]
+    assert "plan/mode" in types
+    # 命令文本本身不作为 user/message 进入历史；但 /plan <message> 的任务文本会进入
+    users = [e for e in agent.session.log if e.type == "user/message"]
+    assert any("给项目加一个 hello.txt" in str(e.data) for e in users)
+
+
+async def test_plan_off_command_is_consumed_by_server():
+    ctx, agent, adapter = _world()
+    from pyagent.plan.plugin import PlanPlugin
+
+    PlanPlugin().apply(ctx, {})
+    rt = WebRuntime(ctx, agent_id="s1")
+    app = create_app(ctx, rt)
+
+    async with _client(app) as c:
+        await c.post("/api/prompt", json={"text": "/plan"})
+        await asyncio.sleep(0.05)
+        r = await c.post("/api/prompt", json={"text": "/plan off"})
+        assert r.status_code == 202
+        assert r.json()["status"] == "plan-command"
+
+    await asyncio.sleep(0.1)
+    modes = [e.data.active for e in agent.session.log if e.type == "plan/mode"]
+    assert modes and modes[-1] is False
+
+
+async def test_plan_review_approval_payload_carries_plan_and_kind():
+    """方案评审的 approval SSE 载荷带 review_kind='plan' 与方案原文。"""
+    from pyagent.approval.types import ApprovalRequest
+
+    ctx = Context.root()
+    rt = WebRuntime(ctx)
+    q = rt.bus.subscribe()
+    req = ApprovalRequest(
+        subject="custom", reason="Plan review", agent_id="A",
+        review_kind="plan", plan="# My plan\n## Changes\nx",
+    )
+    seen = {}
+
+    async def answerer():
+        name, payload = await asyncio.wait_for(q.get(), timeout=2)
+        seen["name"] = name
+        seen["payload"] = payload
+        rt.answer_approval(payload["id"], "allowed-once")
+
+    task = asyncio.create_task(answerer())
+    out = await rt.ask_browser(req)
+    await task
+    rt.bus.unsubscribe(q)
+    assert seen["name"] == "approval"
+    assert seen["payload"]["review_kind"] == "plan"
+    assert seen["payload"]["plan"].startswith("# My plan")
+    assert out == "allowed-once"
+
+
+async def test_prompt_confirm_routes_to_pending_plan_review():
+    """存在挂起的方案评审时，POST /api/prompt「确认」→ allowed-once，而非普通消息。"""
+    ctx, agent, adapter = _world()
+    from pyagent.plan.plugin import PlanPlugin
+
+    PlanPlugin().apply(ctx, {})
+    rt = WebRuntime(ctx, agent_id="s1")
+    app = create_app(ctx, rt)
+    svc = ctx.resolve("plan_mode")
+    svc.consume_command(agent, "/plan")
+    # 模拟挂起的评审请求
+    from pyagent.approval.types import ApprovalRequest
+    req = ApprovalRequest(subject="custom", reason="Plan review", review_kind="plan", plan="# P")
+    fut = asyncio.get_running_loop().create_future()
+    rt.pending_approvals[str(req.id)] = fut
+    svc._pending_review_id[agent.session.id] = str(req.id)
+
+    async with _client(app) as c:
+        r = await c.post("/api/prompt", json={"text": "确认"})
+        assert r.status_code == 202
+        assert r.json()["status"] == "plan-approved"
+
+    assert fut.done() and fut.result() == "allowed-once"
+    await asyncio.sleep(0.05)
+    users = [e for e in agent.session.log if e.type == "user/message"]
+    # "确认" 没有作为普通用户消息进入历史
+    assert all("确认" not in str(e.data) for e in users)
+
+
+async def test_prompt_confirm_without_pending_review_is_rejected_with_notice():
+    """没有挂起评审时「确认」不当作批准：只追加 plan/notice 提示。"""
+    ctx, agent, adapter = _world()
+    from pyagent.plan.plugin import PlanPlugin
+
+    PlanPlugin().apply(ctx, {})
+    rt = WebRuntime(ctx, agent_id="s1")
+    app = create_app(ctx, rt)
+
+    async with _client(app) as c:
+        r = await c.post("/api/prompt", json={"text": "确认"})
+        assert r.status_code == 202
+        assert r.json()["status"] == "plan-no-review"
+
+    await asyncio.sleep(0.05)
+    notices = [e for e in agent.session.log if e.type == "plan/notice"]
+    assert notices and "没有待批准的方案" in notices[-1].data.text

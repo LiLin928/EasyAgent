@@ -25,6 +25,7 @@ pyagent/
 │   ├── approval/    审批：封闭四值（只有 allowed-once 放行）、fail-closed
 │   ├── fs/          文件系统：先读后改 + 版本 CAS
 │   ├── skill/       技能：目录注入 + skill 加载 + create_skill 自动创建
+│   ├── plan/        计划模式：/plan 命令 + exit_plan_mode 工具 + 方案评审闸门
 │   ├── server/      FastAPI + SSE 的 Web 服务
 │   └── cli.py       命令行入口（python -m pyagent.cli）
 ├── tests/           pytest 测试（258 条）
@@ -50,6 +51,7 @@ pyagent/
 | approval | `ctx.approval` | 封闭四值、策略 `never` 短路、审计事件、提权阶梯 |
 | fs | `ctx.fs` | 先读后改（未读编辑 → `FS_NOT_OBSERVED`）、O_EXCL、版本 CAS |
 | skill | `ctx.skills` | 目录注入（`<available_skills>`）、`skill` 加载、`create_skill` 自动创建 |
+| plan | `ctx.plan_mode` | 计划模式：`/plan` 命令、`plan/mode` 事件、`exit_plan_mode` 工具、写工具闸门 |
 | server | `ctx.web_server` | 路由、SSE、审批往返、回环限制 |
 
 ---
@@ -134,9 +136,11 @@ uv run python -m pyagent.cli --web --port 8000 --workspace ./my-ws
 |---|---|---|
 | 模型 | `deepseek-chat` | `deepseek-reasoner` |
 | 工作目录 | `<workspace>/A` | `<workspace>/B` |
-| 可见工具 | `read_file`、`write_file`、`glob`、`grep`、`skill`、`create_skill` | 再加 `bash` |
+| 可见工具 | `read_file`、`write_file`、`glob`、`grep`、`skill`、`create_skill`、`exit_plan_mode` | 再加 `bash` |
 | 系统提示 | 角色段（scoped，仅该 agent 可见） | 角色段（scoped） |
 | 沙箱 / 审批 | `workspace-write`（写根 = 自己的 cwd） | 同左；`ask_tools` 里的工具走审批 |
+
+> `allow` 白名单是**穷举的、会遮蔽全局工具**：`exit_plan_mode`（计划模式退出工具）必须写进每个 agent 的 `allow`，否则模型看不到、也调不出它，计划模式就永远无法提交评审。
 
 页面头部下拉切换「智能体 A / B」：切换时前端会从 `/api/session?agent=` 重新拉该 agent 的会话并过滤 SSE 事件（互不串台）。
 审批弹窗会显示「来自 A / B」。
@@ -240,7 +244,18 @@ uv run pytest tests/test_agent.py::test_basic_turn   # 单条
 > 多智能体：SSE 全局总线里 `session` 事件带 `session_id`、`assistant-chunk` / `approval` 带 `agent_id`；
 > 前端按当前选中的 agent 过滤。
 
-### 5.5 技能（skill）怎么用
+### 5.5 计划模式（`/plan`）怎么用
+
+在 Web 界面输入 `/plan <任务>`（或先输入 `/plan` 再发任务）：
+
+1. Agent 进入**计划模式**（header 出现「计划模式」徽章），只读探索，系统提示 `plan_policy` 要求它先出方案；
+2. Agent 完成方案后调用 `exit_plan_mode(plan="# 标题\n## Changes\n...\n## Verification\n...\n## Risks\n...")`；
+3. 浏览器弹出**方案评审面板**：点「批准并开始执行」→ 退出计划模式并开始实施；点「继续修改」→ 方案被拒，Agent 继续修订并再次提交；
+4. 计划模式期间写/执行类工具（`write_file`、`bash` 等）被 `tools/pre-execute` 闸门直接拒绝；`/plan off` 可随时退出。
+
+对应规格：[specs/13-plan.md](./specs/13-plan.md)；测试：`tests/test_plan.py`。
+
+### 5.6 技能（skill）怎么用
 
 **放一个 skill**（项目级，目录或单文件都行）：
 

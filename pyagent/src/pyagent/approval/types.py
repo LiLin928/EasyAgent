@@ -43,6 +43,10 @@ class ApprovalRequest:
     requested_mode: str | None = None
     # 发起方 agent id（多智能体时用于区分弹窗归属）
     agent_id: str | None = None
+    # 评审类型（目前只有 "plan"）：非空时前端渲染方案评审面板而不是普通审批弹窗
+    review_kind: str | None = None
+    # 方案 Markdown（review_kind == "plan" 时携带）
+    plan: str | None = None
     # 请求 id（由服务生成）
     id: UUID = field(default_factory=uuid4)
 

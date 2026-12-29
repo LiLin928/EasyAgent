@@ -10,13 +10,17 @@ import {
   fetchAgents,
   type StreamHandlers,
 } from './api'
-import { reduce, foldEvents, type ConversationNode } from './reducer'
+import { reduce, foldEvents, foldPlanMode, type ConversationNode } from './reducer'
 import { traceRows, filterRows } from './trace'
 
 const nodes = ref<ConversationNode[]>([])
 const input = ref('')
 const status = ref<'idle' | 'running'>('idle')
 const pendingApproval = ref<any | null>(null)
+const planActive = ref(false)
+const planNotice = ref('')
+const planError = ref('')
+const planFeedback = ref('')
 
 // ---- 多智能体：A/B 选择 ----
 const agents = ref<string[]>([])
@@ -72,6 +76,8 @@ const handlers: StreamHandlers = {
       streamingText.value = ''
     }
     nodes.value = reduce(nodes.value, event)
+    if (event.type === 'plan/mode') { planActive.value = event.data?.active === true; planNotice.value = '' }
+    if (event.type === 'plan/notice') planNotice.value = String(event.data?.text ?? '')
     if (event.type === 'turn/start') status.value = 'running'
     if (event.type === 'turn/end') status.value = 'idle'
   },
@@ -94,8 +100,22 @@ async function send() {
 }
 
 async function answer(approval: any, outcome: string) {
-  await postApproval(approval.id, outcome)
+  if (approval.review_kind === 'plan' && outcome === 'rejected' && planFeedback.value.trim()) {
+    // 把用户反馈作为下一条用户消息提交；同时拒绝本次评审，模型会据此修订并重新提交
+    await postPrompt(`用户反馈（继续修改方案）：${planFeedback.value.trim()}`, activeAgent.value || undefined)
+  }
+  const ok = await postApproval(approval.id, outcome)
+  if (!ok) {
+    planError.value = '审批已失效或不存在（可能已超时），请让模型重新提交方案评审。'
+    return
+  }
   pendingApproval.value = null
+  planFeedback.value = ''
+  planError.value = ''
+}
+
+async function exitPlanMode() {
+  await postPrompt('/plan off', activeAgent.value || undefined)
 }
 
 async function cancel() {
@@ -113,6 +133,9 @@ async function switchAgent() {
   const initial = await fetchSession(activeAgent.value || undefined)
   events.value = initial
   nodes.value = foldEvents(initial)
+  const plan = foldPlanMode(initial)
+  planActive.value = plan.active
+  planNotice.value = plan.lastNotice
   const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
   stream = new EventStream(handlers)
   stream.connect(lastSeq)
@@ -133,6 +156,9 @@ onMounted(async () => {
   const initial = await fetchSession(activeAgent.value || undefined)
   events.value = initial
   nodes.value = foldEvents(initial)
+  const plan = foldPlanMode(initial)
+  planActive.value = plan.active
+  planNotice.value = plan.lastNotice
   const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
   stream = new EventStream(handlers)
   stream.connect(lastSeq)
@@ -154,6 +180,7 @@ onUnmounted(() => {
           <option v-for="a in agents" :key="a" :value="a">智能体 {{ a }}</option>
         </select>
         <button v-if="status === 'running'" @click="cancel">取消</button>
+        <span v-if="planActive" class="plan-badge" :title="planNotice" @click="exitPlanMode">计划模式 ×</span>
         <button class="trace-toggle" @click="traceCollapsed = !traceCollapsed">
           轨迹 {{ traceCollapsed ? '▸' : '◂' }}
         </button>
@@ -181,21 +208,42 @@ onUnmounted(() => {
         </div>
       </main>
 
+      <div v-if="planActive && !pendingApproval" class="plan-banner">
+        <span>{{ planNotice || '计划模式已激活：请让模型调用 exit_plan_mode 提交方案评审，或输入 /plan off 退出。' }}</span>
+        <button @click="planNotice = ''">知道了</button>
+      </div>
+      <div v-if="planError" class="plan-banner error">
+        <span>{{ planError }}</span>
+        <button @click="planError = ''">知道了</button>
+      </div>
+
       <div v-if="pendingApproval" class="approval-modal">
-        <div class="approval-box">
-          <h3>审批请求</h3>
-          <p>{{ pendingApproval.subject }} — {{ pendingApproval.reason }}</p>
-          <div class="actions">
-            <button @click="answer(pendingApproval, 'allowed-once')">允许一次</button>
-            <button @click="answer(pendingApproval, 'rejected')">拒绝</button>
-          </div>
+        <div class="approval-box" :class="{ 'plan-review': pendingApproval.review_kind === 'plan' }">
+          <template v-if="pendingApproval.review_kind === 'plan'">
+            <h3>方案评审</h3>
+            <pre class="plan-text">{{ pendingApproval.plan }}</pre>
+            <input v-model="planFeedback" class="plan-feedback" placeholder="可选：填写修改意见后再点「继续修改」" />
+            <div class="actions">
+              <button @click="answer(pendingApproval, 'allowed-once')">批准并开始执行</button>
+              <button @click="answer(pendingApproval, 'rejected')">继续修改</button>
+            </div>
+          </template>
+          <template v-else>
+            <h3>审批请求</h3>
+            <p>{{ pendingApproval.subject }} — {{ pendingApproval.reason }}</p>
+            <div class="actions">
+              <button @click="answer(pendingApproval, 'allowed-once')">允许一次</button>
+              <button @click="answer(pendingApproval, 'rejected')">拒绝</button>
+            </div>
+          </template>
+          <div v-if="planError" class="plan-error">{{ planError }}</div>
         </div>
       </div>
 
       <footer class="composer">
         <input
           v-model="input"
-          placeholder="输入消息…"
+          :placeholder="planActive ? '计划模式：描述任务…（/plan off 退出）' : '输入消息…'"
           @keydown.enter="send"
         />
         <button @click="send">发送</button>
@@ -283,6 +331,14 @@ header h1 { font-size: 20px; margin: 0; }
 pre { margin: 4px 0; padding: 4px; background: #fafafa; overflow-x: auto; }
 .approval-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; }
 .approval-box { background: white; padding: 16px; border-radius: 8px; min-width: 320px; }
+.approval-box.plan-review { max-width: 720px; width: 90vw; max-height: 80vh; display: flex; flex-direction: column; }
+.plan-text { flex: 1; overflow: auto; white-space: pre-wrap; background: #fafafa; border: 1px solid #e5e7eb; padding: 8px; max-height: 50vh; }
+.plan-feedback { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 6px; }
+.plan-badge { background: #2563eb; color: #fff; border-radius: 10px; padding: 2px 8px; font-size: 12px; cursor: pointer; user-select: none; }
+.plan-banner { display: flex; align-items: center; gap: 8px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 6px; padding: 6px 10px; font-size: 12px; margin: 0 0 8px; }
+.plan-banner.error { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.plan-banner button { margin-left: auto; font-size: 12px; }
+.plan-error { color: #b91c1c; font-size: 12px; margin-top: 6px; }
 .composer { display: flex; gap: 8px; padding: 8px 0; }
 .composer input { flex: 1; padding: 8px; }
 

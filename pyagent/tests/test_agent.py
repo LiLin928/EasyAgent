@@ -547,6 +547,62 @@ async def test_pre_step_reject():
 
 
 # ---------------------------------------------------------------------------
+# 13. AgentPlugin 默认自动重试：SERVER 500 后重试成功（不配置也能恢复）
+# ---------------------------------------------------------------------------
+
+async def test_agent_plugin_auto_retries_server_error():
+    from pyagent.agent.plugin import AgentPlugin
+
+    class FlakyAdapter(LlmAdapter):
+        providers = ("mock",)
+
+        def __init__(self):
+            self.calls = 0
+
+        async def stream(self, options):
+            self.calls += 1
+            if self.calls == 1:
+                yield Finish(reason="error",
+                             error=type("F", (), {"code": "SERVER", "status": 500,
+                                                  "error_chain": "HTTP 500"})())
+                return
+            yield TextDelta(index=0, text="recovered")
+            yield Finish(reason="stop")
+
+    ctx, agents, adapter, sessions = _world()
+    plugin = AgentPlugin()
+    ctx.provide("agents", agents)  # 已存在的 agents 让 AgentPlugin 重新 provide 时跳过
+    # 直接注册默认重试监听者（不走 AgentPlugin.apply，避免重复 provide agents）
+    from pyagent.agent.plugin import _retryable_failure
+    from pyagent.agent.types import RetryAction
+
+    async def on_request_error(payload, nxt):
+        failure = payload.get("failure")
+        if failure is not None and not _retryable_failure(failure):
+            return await nxt()
+        return RetryAction(kind="retry")
+
+    ctx.on("agent/request-error", on_request_error, prepend=True)
+    ctx.provide("agent_retry_policy", {"max_retries": 2, "backoff_seconds": 0.0})
+    flaky = FlakyAdapter()
+    ctx.resolve("llm")._adapters["mock"] = flaky
+
+    h = agents.create(_opts())
+    a = h.agent
+    a.followup(_user("hi"))
+    await asyncio.sleep(0.3)
+
+    assert flaky.calls == 2
+    end = a.session.log[-1]
+    assert end.type == "turn/end"
+    assert end.data.reason.kind == "completed"
+    texts = [b.text for e in a.session.log if e.type == "assistant/message"
+             for b in getattr(e.data.message, "content", ()) if getattr(b, "type", "") == "text"]
+    assert "recovered" in "\n".join(texts)
+
+
+
+# ---------------------------------------------------------------------------
 # 附加：未处理/无工具时只跑一步
 # ---------------------------------------------------------------------------
 

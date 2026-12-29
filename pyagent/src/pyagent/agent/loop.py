@@ -275,7 +275,8 @@ class TurnLoop:
                 # 若 step_end 非 None（不再欠工作）且无 next-step 输入 → 终末检查点 + break
                 if turn_ends is not None and not self.inbox.next_step:
                     await self._dispatch_serial("agent/turn-stopping",
-                                                {"turn": turn_no, "signal": token})
+                                                {"turn": turn_no, "signal": token,
+                                                 "agent": self})
                     if token.is_cancelled:
                         token.throw_if_aborted()
                 if turn_ends is not None and not self.inbox.next_step:
@@ -681,8 +682,15 @@ class TurnLoop:
         )
         if result is not None and getattr(result, "kind", None) == "retry":
             self._retry_attempts += 1
-            # 重试前检查上限（由监听者/策略控制；这里做硬上限保护）
-            if self._retry_attempts > 10:
+            # 重试前检查上限（配置由 agent_plugin 提供；缺省硬上限 10）
+            limit = 10
+            policy = self._loop_ctx.try_resolve("agent_retry_policy")
+            if isinstance(policy, dict):
+                try:
+                    limit = int(policy.get("max_retries", limit))
+                except Exception:  # noqa: BLE001
+                    pass
+            if self._retry_attempts > limit:
                 return False, failure
             return True, failure
         return False, failure

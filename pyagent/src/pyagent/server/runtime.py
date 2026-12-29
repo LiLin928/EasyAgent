@@ -33,6 +33,11 @@ class WebRuntime:
         self.pending_approvals: dict[str, asyncio.Future] = {}
         self._session_id: str | None = None
         self._listen()
+        # 把 runtime 暴露为可选服务：plan_mode 的文本「确认」路由需要它来 answer_approval
+        try:
+            self.ctx.provide("web_runtime", self)
+        except Exception:  # noqa: BLE001 – 多 WebRuntime 共享同一 ctx 时忽略重复注册
+            pass
 
     # ------------------------------------------------------------------ 会话 / agent
 
@@ -158,6 +163,8 @@ class WebRuntime:
             "call_id": getattr(req, "call_id", None),
             "requested_mode": getattr(req, "requested_mode", None),
             "agent_id": getattr(req, "agent_id", None),
+            "review_kind": getattr(req, "review_kind", None),
+            "plan": getattr(req, "plan", None),
         })
         try:
             return await asyncio.wait_for(fut, timeout=APPROVAL_TIMEOUT_SECONDS)

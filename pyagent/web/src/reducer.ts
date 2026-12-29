@@ -102,3 +102,24 @@ export function foldEvents(events: SessionEvent[]): ConversationNode[] {
   for (const e of events) nodes = reduce(nodes, e)
   return nodes
 }
+
+/** 计划模式状态（从会话事件折叠；纯函数，刷新/重连可恢复）。 */
+export interface PlanModeState {
+  active: boolean
+  pending: boolean
+  lastNotice: string
+}
+
+/** 从事件序列折叠计划模式状态（最后一条 plan/mode 生效；pending 仅来自运行中 `/plan` 提示）。 */
+export function foldPlanMode(events: SessionEvent[]): PlanModeState {
+  let active = false
+  let lastNotice = ''
+  for (const e of events) {
+    if (e.type === 'plan/mode') {
+      active = e.data?.active === true
+    } else if (e.type === 'plan/notice') {
+      lastNotice = String(e.data?.text ?? '')
+    }
+  }
+  return { active, pending: false, lastNotice }
+}

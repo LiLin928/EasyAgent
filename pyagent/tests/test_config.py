@@ -56,6 +56,7 @@ def test_empty_root_plus_three_bundles_produces_full_tree():
     ids = [e.id for e in composed.entries]
     assert ids == [
         "kernel", "session", "llm", "tools", "agent", "prompt", "skill",
+        "plan",
         "sandbox", "approval", "fs",
         "server", "web",
     ]

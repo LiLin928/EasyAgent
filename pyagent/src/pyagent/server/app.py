@@ -53,6 +53,26 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
         agent = rt.agent(body.get("agent"))
         if agent is None:
             return JSONResponse({"error": "no active agent"}, status_code=409)
+        # 计划模式命令：/plan、/plan off、/plan <message>（服务端识别，多客户端共用）
+        plan_mode = ctx.try_resolve("plan_mode")
+        if plan_mode is not None and plan_mode.consume_command(agent, text):
+            return JSONResponse({"status": "plan-command"}, status_code=202)
+        # 评审回答：存在挂起的方案评审时，文本「确认/批准/…」→ allowed-once
+        if plan_mode is not None:
+            word = text.strip().lower()
+            outcome = plan_mode.confirm_plan_review(agent, text)
+            if outcome == "allowed-once":
+                return JSONResponse({"status": "plan-approved"}, status_code=202)
+            if outcome == "rejected":
+                return JSONResponse({"status": "plan-rejected"}, status_code=202)
+            session = getattr(agent, "session", None)
+            from pyagent.plan.types import CONFIRM_WORDS, REJECT_WORDS
+            if (word in CONFIRM_WORDS or word in REJECT_WORDS) and plan_mode.pending_review(session) is None:
+                plan_mode.note_plan_notice(
+                    session,
+                    "当前没有待批准的方案；请让模型调用 exit_plan_mode 提交方案评审。",
+                )
+                return JSONResponse({"status": "plan-no-review"}, status_code=202)
         from pyagent.llm import TextBlock, UserMessage
         agent.followup(UserMessage(content=(TextBlock(text=text),)))
         # 立即返回"已入队"（202 语义）；回答通过 SSE 推送

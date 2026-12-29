@@ -129,6 +129,7 @@ pyagent/
 │   ├── sandbox/           # 改写 argv
 │   ├── approval/          # 封闭四值 + allowed-once
 │   ├── fs/                # 先读后改 + CAS
+│   ├── plan/              # 计划模式：/plan + exit_plan_mode + 方案评审闸门
 │   ├── server/            # FastAPI + SSE
 │   ├── subprocess/        # 唯一进程入口
 │   └── shell/             # 命令语义（resolve → Spec）
@@ -141,7 +142,7 @@ pyagent/
 ## 8. 关联文档（工作前必读相关部分）
 
 - **设计总纲**：`specs/00-overview.md`（含 Python 与 TypeScript 的差异处理、11 模块地图、M1–M9 里程碑）
-- **模块详设**：`specs/01-kernel.md` ~ `specs/11-web.md`
+- **模块详设**：`specs/01-kernel.md` ~ `specs/11-web.md`；`specs/13-plan.md`（计划模式）
 - **对比参考（dsh 原文分析）**：
   - `../dsh-architecture-design.md`（总体架构与方案设计）
   - `../dsh-five-mechanisms.md`（智能体/记忆/任务/工具/沙箱 运行详解）

@@ -32,3 +32,8 @@
     - id: skill
       name: pyagent.skill.plugin
       config: {}
+    - id: plan
+      name: pyagent.plan.plugin
+      config:
+        enforce: deny
+        readonly_tools: [read_file, glob, grep, skill]
