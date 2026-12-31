@@ -23,6 +23,27 @@ class SandboxPlugin:
         ctx.provide("sandbox_policy", policy_svc)
         svc = SandboxService(ctx)
         ctx.provide("sandbox", svc)
+        # 快照开关（默认关闭）与资源上限配置（供 bash 工具读取）
+        ctx.provide("sandbox_config", {
+            "scrub_env": bool(cfg.get("scrub_env", True)),
+            "max_memory_mb": int(cfg.get("max_memory_mb", 512)),
+            "max_cpu_seconds": cfg.get("max_cpu_seconds"),
+            "network": bool(cfg.get("network", False)),
+            "snapshot": bool(cfg.get("snapshot", False)),
+        })
+        # 卸载时清理后端私有资源（如 win_acl 的私有 temp 目录）
+        def _cleanup() -> None:
+            for backend in svc.backends:
+                cleanup = getattr(backend, "cleanup", None)
+                if callable(cleanup):
+                    try:
+                        cleanup()
+                    except Exception:  # noqa: BLE001
+                        pass
+        try:
+            ctx.effect(lambda: _cleanup, "sandbox.cleanup")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 default = SandboxPlugin()

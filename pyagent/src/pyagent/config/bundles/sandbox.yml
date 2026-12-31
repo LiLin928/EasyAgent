@@ -5,6 +5,10 @@
       name: pyagent.sandbox.plugin
       config:
         mode: workspace-write
+        scrub_env: true
+        max_memory_mb: 512
+        network: false
+        snapshot: false
     - id: approval
       name: pyagent.approval.plugin
       config:

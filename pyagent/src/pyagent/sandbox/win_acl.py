@@ -454,17 +454,31 @@ def make_restricted_token(write_sids: list[str]) -> int:
 
 
 def run_with_token(token_handle: int, argv: list[str], *,
-                   cwd: str | None = None) -> tuple[int, bytes, bytes]:
+                   cwd: str | None = None,
+                   env: dict[str, str] | None = None) -> tuple[int, bytes, bytes]:
     """用受限令牌启动 argv（继承当前进程的 stdio 句柄），等它结束并返回 (exit, stdout, stderr)。
 
     本函数给 launcher 子进程用：它的 stdin/stdout/stderr 已经是外层
     ``create_subprocess_exec`` 建的管道，所以这里只需 ``bInheritHandles=True``。
+
+    ``env``：最小环境集合（默认 ``scrubbed_env()``）——不继承宿主密钥。
     """
     _bind()
     token = wintypes.HANDLE(token_handle)
     # 把 argv 拼成命令行字符串（Windows 规则：参数用 CreateProcess 的引号规则）
     cmdline = _build_command_line(argv)
     cmd_buf = ctypes.create_unicode_buffer(cmdline)
+    # 环境块：KEY=VAL\0...\0\0（UTF-16）
+    if env is None:
+        try:
+            from .types import scrubbed_env
+            env = scrubbed_env()
+        except Exception:  # noqa: BLE001
+            env = {}
+    env_block: Any = None
+    if env:
+        env_text = "".join(f"{k}={v}\0" for k, v in env.items()) + "\0"
+        env_block = ctypes.create_unicode_buffer(env_text)
 
     si = _STARTUPINFOW()
     si.cb = ctypes.sizeof(si)
@@ -485,7 +499,7 @@ def run_with_token(token_handle: int, argv: list[str], *,
 
     ok = _adv.CreateProcessAsUserW(
         token, None, cmd_buf, None, None, True, CREATE_UNICODE_ENVIRONMENT,
-        None, cwd, ctypes.byref(si), ctypes.byref(pi))
+        env_block, cwd, ctypes.byref(si), ctypes.byref(pi))
     if not ok:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -550,6 +564,20 @@ class WinAclBackend(SandboxBackend):
 
     # ------------------------------------------------------------------ 支持
 
+    def cleanup(self) -> None:
+        """清理私有 temp 目录（provider 卸载时调用）。"""
+        root = self._temp_root
+        self._temp_root = None
+        self._granted.clear()
+        if root:
+            try:
+                import shutil as _shutil
+                _shutil.rmtree(root, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ------------------------------------------------------------------ 支持
+
     def supports(self, mode: str) -> bool:
         return mode in ("read-only", "workspace-write")
 
@@ -611,10 +639,13 @@ class WinAclBackend(SandboxBackend):
                 self._granted.add(tmp)
             restrict_sids.append(tsid)
 
+        from .types import scrubbed_env
+
         payload = {
             "argv": argv,
             "restrict_sids": restrict_sids,
             "cwd": os.getcwd(),
+            "env": scrubbed_env(),
         }
         encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
         launcher = [sys.executable, "-m", "pyagent.sandbox.win_acl", encoded]
@@ -623,6 +654,7 @@ class WinAclBackend(SandboxBackend):
             mode=policy.mode,
             enforcement="partial",
             backend="windows-acl",
+            network_enforcement="none",   # Windows 后端不强制断网（需防火墙/代理）
         )
 
 
@@ -640,6 +672,7 @@ def _launcher_main(argv: list[str]) -> int:
     real_argv = payload["argv"]
     restrict_sids = payload.get("restrict_sids") or []
     cwd = payload.get("cwd") or None
+    env = payload.get("env") or None
 
     token = make_restricted_token(restrict_sids)
 
@@ -651,7 +684,7 @@ def _launcher_main(argv: list[str]) -> int:
     err_f = tempfile.TemporaryFile()
     # 用 CreateProcessAsUserW 继承 launcher 的 std handle（launcher 的 stdout 已被
     # 上层管道接管）；为了拿到真实输出，直接继承即可（bInheritHandles=True）。
-    code, _, _ = run_with_token(token, real_argv, cwd=cwd)
+    code, _, _ = run_with_token(token, real_argv, cwd=cwd, env=env)
     _k32.CloseHandle(wintypes.HANDLE(token))
     return code
 

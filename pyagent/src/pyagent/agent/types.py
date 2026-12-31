@@ -79,6 +79,9 @@ class CreateAgentOptions:
     meta: dict[str, Any] = field(default_factory=dict)
     options: AgentOptions = field(default_factory=AgentOptions)
     setup: Callable[[Any, Any], None] | None = None
+    # 子代理血缘（meta 约定键）：parent_session / origin / delegation_depth / is_seeded / cwd
+    # fork 用初始事件前缀（子会话从该前缀开始，一次性快照）
+    seed: tuple[Any, ...] | None = None
 
 
 @dataclass

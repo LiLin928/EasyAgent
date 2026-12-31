@@ -35,7 +35,7 @@ REVIEW_KIND = "plan"
 
 #: 默认的只读工具白名单（计划模式期间放行）。
 DEFAULT_READONLY_TOOLS: frozenset[str] = frozenset({
-    "read_file", "glob", "grep", "skill", "read",
+    "read_file", "glob", "grep", "skill", "read", "subagent", "list_agents",
 })
 
 #: 确认类文本（用户在聊天框输入而不是点评审面板时，服务端把它当作评审回答）。

@@ -37,3 +37,8 @@
       config:
         enforce: deny
         readonly_tools: [read_file, glob, grep, skill]
+    - id: subagent
+      name: pyagent.subagent.plugin
+      config:
+        max_depth: 1
+        max_active_subagents: 8

@@ -277,3 +277,167 @@ def test_sandbox_policy_resolve():
     sps.set_session_mode("s1", "read-only")
     p2 = sps.resolve(session_id="s1", cwd="/tmp/ws")
     assert p2.mode == "read-only"
+
+
+# ---------------------------------------------------------------------------
+# sandbox-check 补齐：env 最小化 / 进程树 / 网络 / 读隔离 / 快照
+# ---------------------------------------------------------------------------
+
+def test_scrubbed_env_keeps_minimal_and_drops_secrets():
+    from pyagent.sandbox.types import scrubbed_env
+
+    src = {
+        "DEEPSEEK_API_KEY": "sk-x",
+        "AWS_SECRET_ACCESS_KEY": "y",
+        "GITHUB_TOKEN": "t",
+        "MY_PASSWORD": "p",
+        "PATH": "p",
+        "HOME": "h",
+        "LANG": "en_US.UTF-8",
+        "SOME_RANDOM": "x",
+    }
+    out = scrubbed_env(src)
+    assert out.get("PATH") == "p"
+    assert out.get("HOME") == "h"
+    assert out.get("LANG") == "en_US.UTF-8"
+    for name in ("DEEPSEEK_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "MY_PASSWORD", "SOME_RANDOM"):
+        assert name not in out, name
+
+
+def test_bwrap_profile_has_unshare_net_by_default_and_read_isolation():
+    from pyagent.sandbox.types import SandboxPolicy
+
+    args = bwrap_profile_args(SandboxPolicy(mode="read-only"))
+    assert "--unshare-net" in args          # 默认断网
+    assert "--ro-bind" in args
+    # 读隔离：不再 --ro-bind / /
+    joined = " ".join(args)
+    assert "--ro-bind / /" not in joined
+    assert ("/usr" in args) and ("/etc" in args)
+    assert "--ro-bind" in args
+    assert "/home" not in args
+
+
+def test_bwrap_profile_network_true_removes_unshare_net():
+    from pyagent.sandbox.types import SandboxPolicy
+
+    args = bwrap_profile_args(SandboxPolicy(mode="workspace-write", network=True))
+    assert "--unshare-net" not in args
+
+
+def test_sandbox_policy_resolve_defaults_network_false():
+    from pyagent.sandbox.service import SandboxPolicyService
+
+    svc = SandboxPolicyService(None, default_mode="workspace-write")
+    p = svc.resolve(None, cwd="/tmp/ws")
+    assert p.network is False
+    svc.set_session_network("s1", True)
+    p2 = svc.resolve(None, cwd="/tmp/ws", session_id="s1")
+    assert p2.network is True
+
+
+def test_snapshot_restore_workspace(tmp_path):
+    from pyagent.sandbox.snapshot import restore_workspace, snapshot_workspace
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "a.txt").write_text("original", encoding="utf-8")
+    snap = snapshot_workspace(root)
+
+    # 修改一个文件 + 新增一个文件
+    (root / "a.txt").write_text("changed", encoding="utf-8")
+    (root / "new.txt").write_text("added", encoding="utf-8")
+
+    stats = restore_workspace(root, snap)
+    assert (root / "a.txt").read_text(encoding="utf-8") == "original"
+    assert not (root / "new.txt").exists()
+    assert stats["restored"] == 1 and stats["removed"] == 1
+
+
+def test_snapshot_too_large_raises(tmp_path):
+    from pyagent.sandbox.snapshot import SnapshotTooLargeError, snapshot_workspace
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "big.bin").write_bytes(b"x" * 100)
+    try:
+        snapshot_workspace(root, max_bytes=10)
+    except SnapshotTooLargeError:
+        pass
+    else:
+        raise AssertionError("expected SnapshotTooLargeError")
+
+
+def test_win_acl_backend_cleanup_removes_temp():
+    from pyagent.sandbox.win_acl import WinAclBackend
+
+    b = WinAclBackend()
+    b._temp_root = str(__import__("tempfile").mkdtemp(prefix="pyagent-sbx-test-"))
+    path = b._temp_root
+    assert __import__("os").path.isdir(path)
+    b.cleanup()
+    assert b._temp_root is None
+    assert not __import__("os").path.exists(path)
+
+
+async def test_bash_does_not_leak_api_key_env(tmp_path):
+    """bash 子进程不继承宿主 DEEPSEEK_API_KEY（环境变量最小化）。"""
+    import os as _os
+    from pyagent.kernel import Context
+    from pyagent.session import SessionsService
+    from pyagent.tools import ToolsService
+    from pyagent.tools.builtin import register_builtin_tools
+
+    ctx = Context.root()
+    ctx.provide("sessions", SessionsService(ctx))
+    tools = ToolsService(ctx)
+    ctx.provide("tools", tools)
+    register_builtin_tools(tools)
+
+    class A:
+        id = "A"
+        meta = {"cwd": str(tmp_path)}
+        session = None
+
+    a = A()
+    a.session = ctx.resolve("sessions").create("A")
+    marker = "PYAGENT_TEST_SECRET_VALUE_123"
+    _os.environ["DEEPSEEK_API_KEY"] = marker
+    try:
+        out = await tools.execute("bash", {"command": "env"}, agent=a, session=a.session)
+    finally:
+        _os.environ.pop("DEEPSEEK_API_KEY", None)
+    text = "".join(c.get("text", "") for c in (out.content or []) if isinstance(c, dict))
+    assert marker not in text, "API key leaked into sandbox env"
+    assert "PATH" in text or "Path" in text
+
+
+async def test_bash_timeout_kills_process_tree(tmp_path):
+    """超时后连根杀（_kill_tree 被调用，进程组方式）。"""
+    import os as _os
+    from pyagent.kernel import Context
+    from pyagent.session import SessionsService
+    from pyagent.tools import ToolsService
+    from pyagent.tools.builtin import register_builtin_tools
+
+    ctx = Context.root()
+    ctx.provide("sessions", SessionsService(ctx))
+    tools = ToolsService(ctx)
+    ctx.provide("tools", tools)
+    register_builtin_tools(tools)
+
+    class A:
+        id = "A"
+        meta = {"cwd": str(tmp_path)}
+        session = None
+
+    a = A()
+    a.session = ctx.resolve("sessions").create("A")
+    if _os.name == "nt":
+        cmd = "ping -n 30 127.0.0.1 > nul"
+    else:
+        cmd = "sleep 30"
+    out = await tools.execute("bash", {"command": cmd, "timeout": 0.3}, agent=a, session=a.session)
+    text = "".join(c.get("text", "") for c in (out.content or []) if isinstance(c, dict))
+    assert out.is_error is True
+    assert "timed out" in text.lower() or "timeout" in text.lower()

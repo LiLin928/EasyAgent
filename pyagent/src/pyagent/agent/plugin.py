@@ -32,6 +32,8 @@ class AgentPlugin:
         cfg = config or {}
         svc = AgentRegistry(ctx)
         ctx.provide("agents", svc)
+        # agent 对象 → 其 AgentHandle（dispose 时用于先子后父释放）
+        _handles: dict[int, AgentHandle] = {}
 
         # 请求错误自动重试（agent/request-error waterfall）：可重试的 LlmFailure
         # （SERVER / RATE_LIMIT / TIMEOUT / TRANSPORT / EMPTY_RESPONSE）在有剩余
@@ -62,10 +64,22 @@ class AgentPlugin:
             """工厂：创建会话 + TurnLoop，返回 AgentHandle（带 dispose）。"""
             sessions = ctx.resolve("sessions")
             session = _ensure_session(sessions, options.session_id)
+            # fork 的 seed：把父级已完成轮次的前缀作为子会话的初始历史（一次性快照）
+            seed = getattr(options, "seed", None)
+            if seed:
+                _apply_seed(session, seed)
             loop = TurnLoop(ctx, options, owner_ctx)
 
             async def _dispose() -> None:
-                """拆除 agent：取消在跑轮次、卸载作用域、从注册表移除。"""
+                """拆除 agent：先子树（子先于父）、再取消自身轮次、卸载作用域、从注册表移除。"""
+                # 对应 dsh drainDescendants：先释放 owned children，再释放自身
+                for child in svc.children_of(options.session_id):
+                    try:
+                        child_handle = _handles.get(id(child))
+                        if child_handle is not None:
+                            await child_handle.dispose()
+                    except Exception:  # noqa: BLE001
+                        pass
                 loop._disposed = True
                 try:
                     if loop.phase.kind == "running" and loop.phase.abort is not None:
@@ -82,13 +96,69 @@ class AgentPlugin:
                     pass
 
             handle = AgentHandle(agent=loop, _dispose=_dispose)
+            _handles[id(loop)] = handle
             loop.attach_session(session)
+            # setup 在会话/句柄就绪之后调用（scoped 视图：agent.ctx / 子 session 可写）
+            setup = getattr(options, "setup", None)
+            if setup is not None:
+                try:
+                    setup(loop.ctx, loop)
+                except Exception:  # noqa: BLE001
+                    raise
             return handle
 
         svc.set_factory(factory)
 
         # apply 时若已有声明式 agent 条目（dsh 的 declarative entries），
         # 这里不做（本实现按需通过 ctx.agents.create 创建）。
+
+
+def _apply_seed(session: Any, seed: tuple[Any, ...]) -> None:
+    """把 seed 事件作为子会话的初始历史（一次性快照）。
+
+    对应 dsh fork 的 seed：子级从父级已完成轮次的前缀开始。
+
+    注意：子级后续 ``system/message`` 用 ``SurfaceReplace(0,0)`` 替换节点 0；
+    若 seed 里没有节点 0（system/message），它会占用 seeded 前缀的首个节点并把
+    父级历史挤掉。因此在 seed 开头放一个占位 system/message 作为节点 0，
+    这样后续系统提示替换的是占位而不是父级历史。
+    """
+    try:
+        events = list(seed)
+        if not events:
+            return
+        from dataclasses import replace as _dc_replace
+
+        from pyagent.llm import SystemMessage, TextBlock
+        from pyagent.session.types import SystemMessageData
+
+        # seed 事件来自父会话（seq 从 1 开始不带 system 节点）；重新编号为子会话的 seq 1..N
+        # 并补一个占位 system/message 作为节点 0（后续 system/message 的 replace(0,0) 会替换它，
+        # 而不是替换掉 seed 的第一个节点）。
+        placeholder = type(events[0])(
+            type="system/message",
+            seq=1,
+            time=0.0,
+            data=SystemMessageData(turn=0, step=0, message=SystemMessage(content=(TextBlock(text=""),))),
+            surface_op=None,
+        )
+        renumbered: list[Any] = []
+        seq = 2
+        for ev in events:
+            try:
+                new_ev = _dc_replace(ev, seq=seq)
+            except Exception:  # noqa: BLE001 – 不可变 dataclass 都应支持 replace
+                new_ev = ev
+            renumbered.append(new_ev)
+            seq += 1
+        session.log.append(placeholder)
+        session._surface.accept(placeholder)       # type: ignore[attr-defined]
+        for ev in renumbered:
+            session.log.append(ev)
+            session._surface.accept(ev)            # type: ignore[attr-defined]
+        session._next_seq = max(getattr(session, "_next_seq", 1), seq)   # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("apply seed failed: %s", exc)
 
 
 def _retryable_failure(failure: Any) -> bool:

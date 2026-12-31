@@ -85,6 +85,32 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
         """GET /api/agents：列出当前已注册的 agent id（多智能体下拉用）。"""
         return JSONResponse({"agents": [{"id": a} for a in rt.agent_ids()]})
 
+    # ------------------------------------------------------------------ GET /api/subagents
+
+    @app.get("/api/subagents")
+    async def get_subagents(agent: str | None = None) -> JSONResponse:
+        """GET /api/subagents?agent=：返回目标 agent 的直接子级目录（父日志 catalog）。"""
+        svc = ctx.try_resolve("subagents")
+        if svc is None:
+            return JSONResponse({"subagents": []})
+        target = rt.agent(agent)
+        session = getattr(target, "session", None) if target is not None else None
+        if session is None:
+            return JSONResponse({"subagents": []})
+        rows = svc.list_children(getattr(session, "id", ""))
+        agents = ctx.try_resolve("agents")
+        out = []
+        for entry in rows:
+            child = agents.get(entry.id) if agents is not None else None
+            status = getattr(child, "status", None) if child is not None else None
+            out.append({
+                "id": entry.id,
+                "label": entry.label,
+                "mode": entry.mode,
+                "status": status if status in ("running", "inactive") else ("inactive" if child is None else str(status)),
+            })
+        return JSONResponse({"subagents": out})
+
     # ------------------------------------------------------------------ GET /api/events (SSE)
 
     @app.get("/api/events")

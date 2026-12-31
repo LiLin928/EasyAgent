@@ -665,3 +665,42 @@ async def test_prompt_confirm_without_pending_review_is_rejected_with_notice():
     await asyncio.sleep(0.05)
     notices = [e for e in agent.session.log if e.type == "plan/notice"]
     assert notices and "没有待批准的方案" in notices[-1].data.text
+
+
+# ---------------------------------------------------------------------------
+# 子代理：GET /api/subagents
+# ---------------------------------------------------------------------------
+
+
+async def test_subagents_endpoint_returns_direct_children():
+    from pyagent.subagent.plugin import SubagentPlugin
+
+    ctx, agent, adapter = _world()
+    SubagentPlugin().apply(ctx, {})
+    rt = WebRuntime(ctx, agent_id="s1")
+    app = create_app(ctx, rt)
+    svc = ctx.resolve("subagents")
+
+    from pyagent.subagent.types import SUBAGENT_CATALOG_EVENT, SubagentCatalogData
+
+    agent.session.append(SUBAGENT_CATALOG_EVENT, SubagentCatalogData(
+        child_id="sub-1", label="worker", mode="continuable",
+    ))
+
+    async with _client(app) as c:
+        r = await c.get("/api/subagents?agent=s1")
+        assert r.status_code == 200
+        rows = r.json()["subagents"]
+        assert rows and rows[0]["id"] == "sub-1"
+        assert rows[0]["label"] == "worker"
+        assert rows[0]["status"] in ("running", "inactive")
+
+
+async def test_subagents_endpoint_without_service_returns_empty():
+    ctx, agent, adapter = _world()
+    rt = WebRuntime(ctx, agent_id="s1")
+    app = create_app(ctx, rt)
+    async with _client(app) as c:
+        r = await c.get("/api/subagents?agent=s1")
+        assert r.status_code == 200
+        assert r.json()["subagents"] == []

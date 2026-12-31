@@ -28,6 +28,10 @@ class AgentRegistry:
         """初始化注册表（存 agent 与工厂）。"""
         self.ctx = ctx
         self._agents: dict[str, Any] = {}
+        # 运行期所有权：child_id → parent Agent（对应 dsh 的 owner / isOwnedBy）
+        self._owner: dict[str, Any] = {}
+        # 父 id → 直接子 id 列表（保持创建顺序）
+        self._children: dict[str, list[str]] = {}
         # 默认 factory：由 loop 插件注册（set_factory）
         self._factory: Callable[[CreateAgentOptions, Any], "AgentHandle"] | None = None
 
@@ -49,25 +53,62 @@ class AgentRegistry:
             raise RuntimeError("no agent factory registered (agent plugin not loaded?)")
         handle = factory(options, owner_ctx or self.ctx)
         self._agents[options.session_id] = handle.agent
+        parent = getattr(options, "parent_agent", None)
+        if parent is not None:
+            self._owner[options.session_id] = parent
+            self._children.setdefault(parent.id, []).append(options.session_id)
+        # setup 回调：在会话/句柄就绪后调用（scoped 视图：agent.ctx / 子 session 可写）
+        setup = getattr(options, "setup", None)
+        if setup is not None:
+            setup(getattr(handle.agent, "ctx", None), handle.agent)
         return handle
 
-    def register(self, agent: Any) -> None:
+    def register(self, agent: Any, *, parent: Any | None = None) -> None:
         """登记一个已创建的 agent（供直接注入的 mock 实现）。"""
         if agent.id in self._agents:
             raise ValueError(f"agent {agent.id!r} already exists")
         self._agents[agent.id] = agent
+        if parent is not None:
+            self._owner[agent.id] = parent
+            self._children.setdefault(parent.id, []).append(agent.id)
 
     def get(self, agent_id: str) -> Any | None:
         """按 id 取裸 Agent（无 dispose）。"""
         return self._agents.get(agent_id)
 
     def remove(self, agent_id: str) -> None:
-        """按 id 移除 agent 条目。"""
+        """按 id 移除 agent 条目（同时清理所有权关系）。"""
         self._agents.pop(agent_id, None)
+        parent = self._owner.pop(agent_id, None)
+        if parent is not None:
+            siblings = self._children.get(parent.id)
+            if siblings and agent_id in siblings:
+                siblings.remove(agent_id)
+            if siblings == []:
+                self._children.pop(parent.id, None)
 
     def all(self) -> list[Any]:
         """列出全部已注册 agent。"""
         return list(self._agents.values())
+
+    # ------------------------------------------------------------------ 运行期所有权
+
+    def owner_of(self, agent_id: str) -> Any | None:
+        """取创建该 agent 的父 agent（顶层/未知返回 None）。"""
+        return self._owner.get(agent_id)
+
+    def is_owned_by(self, agent_id: str, owner: Any) -> bool:
+        """该 agent 是否由 ``owner`` 这个确切的活体父 agent 创建（对应 dsh isOwnedBy）。"""
+        return self._owner.get(agent_id) is owner
+
+    def children_of(self, owner_id: str) -> list[Any]:
+        """列出某父 agent 的直接子 agent（按创建顺序）。"""
+        ids = list(self._children.get(owner_id, ()))
+        return [self._agents[i] for i in ids if i in self._agents]
+
+    def roots(self) -> list[Any]:
+        """列出没有父 agent 的顶层 agent。"""
+        return [a for aid, a in self._agents.items() if aid not in self._owner]
 
     # ------------------------------------------------------------------ 发起者作用域
 

@@ -63,8 +63,8 @@ ContentBlock = TextBlock | ReasoningBlock | ImageBlock | ToolCallBlock
 class UserMessage:
     role: Literal["user"] = "user"
     content: tuple[Any, ...] = ()
-    # 区分：真人输入 / 注入上下文 / 目标续跑
-    source: Literal["human", "injected", "goal"] = "human"
+    # 区分：真人输入 / 注入上下文 / 目标续跑 / 子代理结算通知 / 相邻 agent 消息
+    source: Literal["human", "injected", "goal", "subagent-settled", "agent-message"] = "human"
 
 
 @dataclass(frozen=True)

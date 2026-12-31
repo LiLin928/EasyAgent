@@ -50,19 +50,29 @@ class SandboxBackend(ABC):
 def bwrap_profile_args(policy: SandboxPolicy) -> list[str]:
     """拼装 bwrap 参数（对应 dsh profiles.ts）。
 
-    关键：``--unshare-pid`` 私有 PID 命名空间（防止 procfs magic link 绕过挂载）。
+    关键：
+    - ``--unshare-pid`` 私有 PID 命名空间（防止 procfs magic link 绕过挂载）；
+    - ``--unshare-net`` 断网（除非 ``policy.network=True``）；
+    - 读隔离：只挂必要系统目录（``/usr`` ``/bin`` ``/lib`` ``/lib64`` ``/etc``），
+      **不挂 ``/home`` ``/root``**（除非 ``policy.extra_ro_roots`` 显式指定）。
     """
-    args = [
-        "--ro-bind", "/", "/",          # 只读挂载宿主根
+    args: list[str] = [
         "--dev", "/dev",                # 全新 /dev（不暴露宿主设备）
         "--unshare-pid",                # 私有 PID 命名空间 ★
         "--die-with-parent",            # 父进程死了自己跟着死
         "--proc", "/proc",
     ]
+    # 读隔离：只读挂必要目录（不再 --ro-bind / /）
+    for ro_root in ("/usr", "/bin", "/lib", "/lib64", "/etc"):
+        args.extend(["--ro-bind", ro_root, ro_root])
+    for extra in policy.extra_ro_roots or ():
+        args.extend(["--ro-bind", extra, extra])
     if policy.mode == "workspace-write":
         for root in policy.writable_roots:
             args.extend(["--bind", root, root])    # 可写工作区
         args.extend(["--tmpfs", "/tmp"])           # 私有临时区
+    if not policy.network:
+        args.append("--unshare-net")               # 默认断网
     return args
 
 
@@ -133,12 +143,15 @@ class BwrapBackend(SandboxBackend):
             mode=policy.mode,
             writable_roots=tuple(canonical_path(r) for r in policy.writable_roots),
             temp_roots=policy.temp_roots,
+            network=policy.network,
+            extra_ro_roots=policy.extra_ro_roots,
         )
         return ConfinedArgv(
             argv=(binary, *bwrap_profile_args(norm), "--", *argv),
             mode=policy.mode,
             enforcement="full",
             backend="bwrap",
+            network_enforcement="none" if policy.network else "full",
         )
 
 

@@ -22,6 +22,10 @@ class SandboxPolicy:
     mode: str = "workspace-write"
     writable_roots: tuple[str, ...] = ()
     temp_roots: tuple[str, ...] = ()
+    # 网络：默认断网（bwrap 加 --unshare-net）；True 时放行（留白名单代理口子）
+    network: bool = False
+    # 额外只读挂载根（读隔离收紧后的逃生口）
+    extra_ro_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,48 @@ class ConfinedArgv:
     # enforcement 完整度：partial 表示当前平台只治理了模式承诺的子集
     enforcement: Literal["full", "partial"] = "full"
     backend: Literal["bwrap", "landlock", "windows-acl", "none"] = "none"
+    # 网络限制的强制程度：full（--unshare-net）/ none（平台不支持断网）
+    network_enforcement: Literal["full", "none"] = "none"
+
+
+# ---------------------------------------------------------------------------
+# 环境变量最小化（scrub_env）
+# ---------------------------------------------------------------------------
+
+#: 允许透传给沙箱子进程的最小环境变量白名单（按名字大写比较）。
+ENV_KEEP: frozenset[str] = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR",
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "LANG", "TERM", "SHELL", "PWD", "USER",
+})
+
+#: 名字里含这些片段的一律剔除（key / token 类敏感变量）。
+ENV_DENY_FRAGMENTS: tuple[str, ...] = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API", "AUTH",
+)
+
+
+def scrubbed_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """返回给沙箱子进程的最小环境变量集合。
+
+    - 只保留 ``ENV_KEEP`` 白名单内的变量；
+    - 名字含 ``ENV_DENY_FRAGMENTS`` 任意片段的一律剔除（如 DEEPSEEK_API_KEY）；
+    - ``base`` 省略时取 ``os.environ``；传入自定义 dict 时同样过滤。
+
+    目的：防止沙箱里一句 ``env`` 把宿主密钥打出来（sandbox-check §1.4）。
+    """
+    import os
+
+    src = os.environ if base is None else base
+    out: dict[str, str] = {}
+    for name, value in src.items():
+        upper = name.upper()
+        if upper not in ENV_KEEP:
+            continue
+        if any(frag in upper for frag in ENV_DENY_FRAGMENTS):
+            continue
+        out[name] = value
+    return out
 
 
 class SandboxUnavailableError(Exception):

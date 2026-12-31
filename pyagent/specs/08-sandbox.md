@@ -410,3 +410,23 @@ class SandboxUnavailableError(Exception):
 | 策略服务 | `packages/sandbox/sandbox-policy/` |
 | Landlock 原生实现 | `native/system/`（C11） |
 | 安全声明 | `SAFETY.md` |
+
+---
+
+## 13. Sandbox 六项功能补齐（2026-12-31）
+
+依据 `../sandbox-check.md` 第 3 节的补齐建议实现（P0/P1/P2）：
+
+| 项 | 实现 | 位置 |
+|---|---|---|
+| 环境变量最小化 | `scrubbed_env()` 只保留 `PATH` 等白名单（`ENV_KEEP`），剔除 `KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL/API/AUTH`；`bash` 子进程与 `win_acl` launcher 都传最小 env | `sandbox/types.py`、`tools/builtin.py::_child_env`、`sandbox/win_acl.py::run_with_token` |
+| 进程树强杀 | `start_new_session=True`（POSIX）+ `os.killpg`；Windows `CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F`；正常结束也 `_reap_group` 清理残留 | `tools/builtin.py::_kill_tree` / `_reap_group` |
+| 资源上限 | Linux `preexec_fn` 设 `RLIMIT_AS`（默认 `max_memory_mb=512`）与可选 `RLIMIT_CPU`；配置来自 `sandbox_config` | `tools/builtin.py::_make_preexec` |
+| 网络隔离 | `bwrap_profile_args` 默认加 `--unshare-net`；`SandboxPolicy.network=True` 放行；Windows `network_enforcement="none"` | `sandbox/backends.py`、`sandbox/types.py` |
+| 读隔离收紧 | bwrap 只 `--ro-bind` `/usr /bin /lib /lib64 /etc` + `--proc /proc` + `--dev /dev`，不再 `--ro-bind / /`；`SolboxPolicy.extra_ro_roots` 逃生口 | `sandbox/backends.py::bwrap_profile_args` |
+| 清理与快照 | `WinAclBackend.cleanup()` 删私有 temp（插件卸载时调用）；`snapshot_workspace` / `restore_workspace`（进程内，默认关闭，开关 `snapshot`）；命令失败/超时/非零退出时还原 | `sandbox/snapshot.py`、`sandbox/plugin.py`、`tools/builtin.py` |
+| 绕过点修复 | 删掉 `_bash_exec` 的 `create_subprocess_shell` 回退；`write_file` 无 fs 服务时按 `sandbox_policy` 做写边界检查 | `tools/builtin.py` |
+
+新增配置（`config/bundles/sandbox.yml`）：`scrub_env: true`、`max_memory_mb: 512`、`network: false`、`snapshot: false`。
+
+已知限制：Windows 后端仍为 `enforcement="partial"`（只限写/删，读不受限）且不强制断网；快照仅进程内、不落盘；`max_cpu_seconds` 默认不限制。

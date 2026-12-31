@@ -123,3 +123,51 @@ export function foldPlanMode(events: SessionEvent[]): PlanModeState {
   }
   return { active, pending: false, lastNotice }
 }
+
+/** 子代理行（从父级会话的 subagent/catalog 与 subagent/start|end 折叠）。 */
+export interface SubagentNode {
+  id: string
+  label: string
+  mode: string
+  status: 'running' | 'inactive'
+  stopReason?: string
+}
+
+/** 从事件序列折叠子代理行（父级 catalog + 生命周期事件；不读子会话）。 */
+export function foldSubagents(events: SessionEvent[]): SubagentNode[] {
+  const rows = new Map<string, SubagentNode>()
+  for (const e of events) {
+    if (e.type === 'subagent/catalog') {
+      const id = String(e.data?.child_id ?? '')
+      if (!id) continue
+      rows.set(id, {
+        id,
+        label: String(e.data?.label ?? ''),
+        mode: String(e.data?.mode ?? 'continuable'),
+        status: 'inactive',
+      })
+    } else if (e.type === 'subagent/start') {
+      const id = String(e.data?.child_id ?? '')
+      if (!id) continue
+      const prev = rows.get(id)
+      rows.set(id, {
+        id,
+        label: prev?.label ?? '',
+        mode: prev?.mode ?? 'continuable',
+        status: 'running',
+      })
+    } else if (e.type === 'subagent/end') {
+      const id = String(e.data?.child_id ?? '')
+      if (!id) continue
+      const prev = rows.get(id)
+      rows.set(id, {
+        id,
+        label: prev?.label ?? '',
+        mode: prev?.mode ?? 'continuable',
+        status: 'inactive',
+        stopReason: String(e.data?.stop_reason ?? ''),
+      })
+    }
+  }
+  return [...rows.values()]
+}

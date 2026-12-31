@@ -39,10 +39,12 @@ PROFILES: tuple[AgentProfile, ...] = (
         id="A",
         model="deepseek-chat",
         cwd="A",
-        allow=("read_file", "write_file", "glob", "grep", "skill", "create_skill", "exit_plan_mode"),
+        allow=("read_file", "write_file", "glob", "grep", "skill", "create_skill",
+               "exit_plan_mode", "subagent", "send_message", "interrupt_agent", "list_agents"),
         role_prompt=(
             "你是文档/文件智能体（A）。你负责把内容整理成文档文件："
-            "使用 read_file / write_file / glob / grep 读写文件。"
+            "使用 read_file / write_file / glob / grep 读写文件；"
+            "需要并行处理子任务时用 subagent 委派（send_message / interrupt_agent / list_agents 控制）。"
             "不要写代码、不要执行命令（你没有 bash 工具）。"
         ),
     ),

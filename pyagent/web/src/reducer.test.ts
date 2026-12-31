@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reduce, foldEvents, foldPlanMode, textOf, type ConversationNode } from './reducer'
+import { reduce, foldEvents, foldPlanMode, foldSubagents, textOf, type ConversationNode } from './reducer'
 
 function ev(type: string, seq: number, data: any) {
   return { type, seq, time: 0, data }
@@ -84,5 +84,28 @@ describe('foldPlanMode', () => {
   it('plan events do not create conversation nodes', () => {
     const nodes = foldEvents([ev('plan/mode', 1, { active: true }), ev('plan/notice', 2, { text: 'x' })])
     expect(nodes).toHaveLength(0)
+  })
+})
+
+describe('foldSubagents', () => {
+  it('folds catalog + lifecycle into rows', () => {
+    const events = [
+      ev('subagent/catalog', 1, { child_id: 'c1', label: 'worker', mode: 'continuable' }),
+      ev('subagent/start', 2, { child_id: 'c1' }),
+      ev('subagent/catalog', 3, { child_id: 'c2', label: 'other', mode: 'continuable' }),
+      ev('subagent/end', 4, { child_id: 'c1', stop_reason: 'completed' }),
+    ]
+    const rows = foldSubagents(events)
+    expect(rows.map(r => r.id)).toEqual(['c1', 'c2'])
+    expect(rows[0]).toMatchObject({ id: 'c1', label: 'worker', status: 'inactive', stopReason: 'completed' })
+    expect(rows[1]).toMatchObject({ id: 'c2', label: 'other', status: 'inactive' })
+  })
+
+  it('marks running status between start and end', () => {
+    const rows = foldSubagents([
+      ev('subagent/catalog', 1, { child_id: 'c1', label: 'w' }),
+      ev('subagent/start', 2, { child_id: 'c1' }),
+    ])
+    expect(rows[0].status).toBe('running')
   })
 })

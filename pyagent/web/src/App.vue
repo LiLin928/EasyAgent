@@ -10,7 +10,7 @@ import {
   fetchAgents,
   type StreamHandlers,
 } from './api'
-import { reduce, foldEvents, foldPlanMode, type ConversationNode } from './reducer'
+import { reduce, foldEvents, foldPlanMode, foldSubagents, type ConversationNode, type SubagentNode } from './reducer'
 import { traceRows, filterRows } from './trace'
 
 const nodes = ref<ConversationNode[]>([])
@@ -21,6 +21,7 @@ const planActive = ref(false)
 const planNotice = ref('')
 const planError = ref('')
 const planFeedback = ref('')
+const subagents = ref<SubagentNode[]>([])
 
 // ---- 多智能体：A/B 选择 ----
 const agents = ref<string[]>([])
@@ -78,6 +79,9 @@ const handlers: StreamHandlers = {
     nodes.value = reduce(nodes.value, event)
     if (event.type === 'plan/mode') { planActive.value = event.data?.active === true; planNotice.value = '' }
     if (event.type === 'plan/notice') planNotice.value = String(event.data?.text ?? '')
+    if (event.type === 'subagent/catalog' || event.type === 'subagent/start' || event.type === 'subagent/end') {
+      subagents.value = foldSubagents(events.value)
+    }
     if (event.type === 'turn/start') status.value = 'running'
     if (event.type === 'turn/end') status.value = 'idle'
   },
@@ -136,6 +140,7 @@ async function switchAgent() {
   const plan = foldPlanMode(initial)
   planActive.value = plan.active
   planNotice.value = plan.lastNotice
+  subagents.value = foldSubagents(initial)
   const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
   stream = new EventStream(handlers)
   stream.connect(lastSeq)
@@ -159,6 +164,7 @@ onMounted(async () => {
   const plan = foldPlanMode(initial)
   planActive.value = plan.active
   planNotice.value = plan.lastNotice
+  subagents.value = foldSubagents(initial)
   const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
   stream = new EventStream(handlers)
   stream.connect(lastSeq)
@@ -181,6 +187,7 @@ onUnmounted(() => {
         </select>
         <button v-if="status === 'running'" @click="cancel">取消</button>
         <span v-if="planActive" class="plan-badge" :title="planNotice" @click="exitPlanMode">计划模式 ×</span>
+        <span v-if="subagents.length" class="sub-badge" title="子智能体">子 {{ subagents.length }}</span>
         <button class="trace-toggle" @click="traceCollapsed = !traceCollapsed">
           轨迹 {{ traceCollapsed ? '▸' : '◂' }}
         </button>
@@ -237,6 +244,15 @@ onUnmounted(() => {
             </div>
           </template>
           <div v-if="planError" class="plan-error">{{ planError }}</div>
+        </div>
+      </div>
+
+      <div v-if="subagents.length" class="sub-panel">
+        <div class="sub-title">子智能体</div>
+        <div v-for="s in subagents" :key="s.id" class="sub-row">
+          <span class="sub-id">{{ s.id }}</span>
+          <span class="sub-status" :data-status="s.status">{{ s.status }}</span>
+          <span class="sub-label">{{ s.label }}</span>
         </div>
       </div>
 
@@ -335,6 +351,14 @@ pre { margin: 4px 0; padding: 4px; background: #fafafa; overflow-x: auto; }
 .plan-text { flex: 1; overflow: auto; white-space: pre-wrap; background: #fafafa; border: 1px solid #e5e7eb; padding: 8px; max-height: 50vh; }
 .plan-feedback { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 6px; }
 .plan-badge { background: #2563eb; color: #fff; border-radius: 10px; padding: 2px 8px; font-size: 12px; cursor: pointer; user-select: none; }
+.sub-badge { background: #0f766e; color: #fff; border-radius: 10px; padding: 2px 8px; font-size: 12px; user-select: none; }
+.sub-panel { border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 10px; margin: 0 0 8px; background: #f9fafb; }
+.sub-title { font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+.sub-row { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+.sub-id { font-family: monospace; color: #111827; }
+.sub-status[data-status="running"] { color: #0f766e; }
+.sub-status[data-status="inactive"] { color: #6b7280; }
+.sub-label { color: #374151; }
 .plan-banner { display: flex; align-items: center; gap: 8px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 6px; padding: 6px 10px; font-size: 12px; margin: 0 0 8px; }
 .plan-banner.error { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
 .plan-banner button { margin-left: auto; font-size: 12px; }

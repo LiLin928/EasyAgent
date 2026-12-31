@@ -87,6 +87,8 @@ class SandboxPolicyService:
         self._default_mode: SandboxMode = default_mode
         # 会话级 mode 覆盖（用户切换权限模式）
         self._session_modes: dict[str, str] = {}
+        # 会话级网络放行覆盖（默认断网）
+        self._session_network: dict[str, bool] = {}
 
     @property
     def default_mode(self) -> str:
@@ -97,9 +99,13 @@ class SandboxPolicyService:
         """设置某会话的沙箱模式覆盖。"""
         self._session_modes[session_id] = mode
 
+    def set_session_network(self, session_id: str, enabled: bool) -> None:
+        """设置某会话是否允许网络（默认 False = 断网）。"""
+        self._session_network[session_id] = bool(enabled)
+
     def resolve(self, agent: Any = None, *, cwd: str | None = None,
                 session_id: str | None = None) -> SandboxPolicy:
-        """为一次调用解析策略（mode + writable_roots）。"""
+        """为一次调用解析策略（mode + writable_roots + network）。"""
         mode = self._default_mode
         sid = session_id
         if sid is None and agent is not None:
@@ -111,4 +117,5 @@ class SandboxPolicyService:
         roots: tuple[str, ...] = ()
         if cwd:
             roots = writable_roots([cwd])
-        return SandboxPolicy(mode=mode, writable_roots=roots)
+        network = bool(self._session_network.get(sid, False)) if sid is not None else False
+        return SandboxPolicy(mode=mode, writable_roots=roots, network=network)

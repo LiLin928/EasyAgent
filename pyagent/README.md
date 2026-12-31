@@ -26,6 +26,7 @@ pyagent/
 │   ├── fs/          文件系统：先读后改 + 版本 CAS
 │   ├── skill/       技能：目录注入 + skill 加载 + create_skill 自动创建
 │   ├── plan/        计划模式：/plan 命令 + exit_plan_mode 工具 + 方案评审闸门
+│   ├── subagent/    子代理：spawn/fork 委派 + 控制工具 + 血缘 + 摘要回传
 │   ├── server/      FastAPI + SSE 的 Web 服务
 │   └── cli.py       命令行入口（python -m pyagent.cli）
 ├── tests/           pytest 测试（258 条）
@@ -52,6 +53,7 @@ pyagent/
 | fs | `ctx.fs` | 先读后改（未读编辑 → `FS_NOT_OBSERVED`）、O_EXCL、版本 CAS |
 | skill | `ctx.skills` | 目录注入（`<available_skills>`）、`skill` 加载、`create_skill` 自动创建 |
 | plan | `ctx.plan_mode` | 计划模式：`/plan` 命令、`plan/mode` 事件、`exit_plan_mode` 工具、写工具闸门 |
+| subagent | `ctx.subagents` | 子代理：spawn/fork 委派、`send_message`/`interrupt_agent`/`list_agents`、血缘目录、结算摘要回传 |
 | server | `ctx.web_server` | 路由、SSE、审批往返、回环限制 |
 
 ---

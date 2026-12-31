@@ -121,3 +121,17 @@ export async function fetchAgents(): Promise<string[]> {
   const data = await res.json()
   return (data.agents ?? []).map((a: any) => a.id)
 }
+
+export interface SubagentRow {
+  id: string
+  label?: string
+  mode?: string
+  status?: string
+}
+
+export async function fetchSubagents(agent?: string): Promise<SubagentRow[]> {
+  const url = agent ? `/api/subagents?agent=${encodeURIComponent(agent)}` : '/api/subagents'
+  const res = await fetch(url)
+  const data = await res.json()
+  return data.subagents ?? []
+}

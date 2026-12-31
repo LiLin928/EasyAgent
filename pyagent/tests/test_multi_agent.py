@@ -43,6 +43,9 @@ def _world(tmp_path):
     # 计划模式插件（提供 exit_plan_mode 工具）；每个 agent 的 allow 白名单必须包含它
     from pyagent.plan.plugin import PlanPlugin
     PlanPlugin().apply(ctx, {})
+    # 子代理插件：注册 subagent / 控制工具（A 的白名单含它们；B 不含）
+    from pyagent.subagent.plugin import SubagentPlugin
+    SubagentPlugin().apply(ctx, {})
     sp = SystemPromptService(ctx)
     ctx.provide("system_prompt", sp)
     sp.section(PromptSection(name="harness_identity", order=-1000, text="You are a helpful AI assistant."))
@@ -94,6 +97,10 @@ async def test_build_agents_creates_ab_with_restricted_tools(tmp_path):
     # 计划模式的退出工具必须对每个 agent 可见（否则模型无法提交方案评审）
     assert "exit_plan_mode" in names_a
     assert "exit_plan_mode" in names_b
+    # A 已确认：委派 + 控制工具对 A 可见，对 B 不可见
+    for t in ("subagent", "send_message", "interrupt_agent", "list_agents"):
+        assert t in names_a, f"{t} should be visible to A"
+        assert t not in names_b, f"{t} must NOT be visible to B"
 
     # A 直接 execute bash → not available
     out = await tools.execute("bash", {"command": "echo x"}, scope=a)
