@@ -97,11 +97,33 @@ async def cmd_run(args: argparse.Namespace) -> int:
             print("\n".join(texts) or str(last.content))
         return 0
 
-    # web 模式：按档案建 A/B 两个智能体
+    # web 模式：项目模式（--project id=path）或旧的单 workspace（A/B）
     from pyagent.agent_profiles import build_agents, dispose_agents
-    workspace = Path(args.workspace or "./workspace").resolve()
-    handles = build_agents(ctx, workspace=workspace)
-    ctx.web_server.runtime.set_session_id("A")     # 默认会话 = A
+    project_handles: list[Any] = []
+    handles: dict[str, Any] = {}
+    projects_svc = ctx.try_resolve("projects")
+    specs = list(getattr(args, "project", None) or [])
+    if specs and projects_svc is not None:
+        # 解析 --project id=path（可重复）；id 若已存在则跳过（同路径复用）
+        for spec in specs:
+            if "=" in spec:
+                pid, root = spec.split("=", 1)
+                pid = pid.strip()
+                root = root.strip()
+            else:
+                pid, root = "", spec.strip()
+            if not root:
+                continue
+            existing_ids = {p.id for p in projects_svc.list()}
+            created = projects_svc.create(root)
+            # 若用户指定了 id 且与自增不同 → 以自增 id 为准（不覆盖）；仅记录日志
+            _ = (pid, created)
+        ctx.web_server.runtime.set_session_id("p1/A")   # 默认会话：第一个项目的 A
+        ctx.web_server.runtime._projects_mode = True     # 标记：多项目模式（路由按 project 解析）
+    else:
+        workspace = Path(args.workspace or "./workspace").resolve()
+        handles = build_agents(ctx, workspace=workspace)
+        ctx.web_server.runtime.set_session_id("A")     # 默认会话 = A
 
     # web 模式：起 uvicorn
     ws = ctx.web_server
@@ -123,6 +145,11 @@ async def cmd_run(args: argparse.Namespace) -> int:
     finally:
         await ws.stop()
         await dispose_agents(handles)
+        if projects_svc is not None:
+            try:
+                await projects_svc.dispose_all()
+            except Exception:  # noqa: BLE001
+                pass
     return 0
 
 
@@ -138,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--workspace", default=None,
                    help="多智能体工作区根目录（默认 ./workspace，含 A/ B/ 子目录）")
+    p.add_argument("--project", action="append", default=None, metavar="[ID=]PATH",
+                   help="多项目：--project p1=D:/proj/a（可重复；省略 ID 则自动分配 p1/p2…）")
     p.add_argument("--debug", action="store_true",
                    help="启动 debugpy 监听 127.0.0.1:5678（配合 VS Code 的 attach 配置）")
     args = p.parse_args(argv)

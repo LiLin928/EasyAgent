@@ -172,11 +172,39 @@ def _retryable_failure(failure: Any) -> bool:
 
 
 def _ensure_session(sessions: Any, session_id: str) -> Any:
-    """取已有会话，没有则新建。"""
+    """取已有会话；内存没有则尝试从磁盘恢复（JSONL），再没有才新建。
+
+    多项目/重启恢复依赖这一步：``p1/A`` 的 session 在磁盘有 JSONL 时
+    用 ``sessions.open`` 恢复（含历史），否则 ``sessions.create``。
+    """
     existing = sessions.get(session_id)
     if existing is not None:
         return existing
+    open_fn = getattr(sessions, "open", None)
+    if callable(open_fn):
+        try:
+            return open_fn(session_id)
+        except FileNotFoundError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("session restore for %s failed: %s", session_id, exc)
     return sessions.create(session_id)
+
+
+def _session_has_disk(sessions: Any, session_id: str) -> bool:
+    """磁盘上是否已有该会话的 JSONL（用于判断能否恢复）。"""
+    open_fn = getattr(sessions, "open", None)
+    if not callable(open_fn):
+        return False
+    if sessions.get(session_id) is not None:
+        return True
+    try:
+        open_fn(session_id)
+        return True
+    except FileNotFoundError:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
 
 
 default = AgentPlugin()

@@ -18,7 +18,42 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pyagent.agent.types import AgentHandle
+
 logger = logging.getLogger(__name__)
+
+
+class ProjectDirError(RuntimeError):
+    """项目/agent 目录创建失败（路径 + 原因，便于 API 层返回可读错误）。"""
+
+    def __init__(self, path: str | Path, reason: str) -> None:
+        self.path = str(path)
+        self.reason = reason
+        super().__init__(f"无法使用目录 {self.path}：{reason}")
+
+
+def ensure_dir(path: Path) -> None:
+    """确保目录存在；失败抛 ProjectDirError（带路径 + 原因，不裸抛 PermissionError）。
+
+    - 父目录不存在 → 递归创建（parents=True）；
+    - 已存在但不是目录 → 报错；
+    - 权限不足/被占用 → 给出可操作提示。
+    """
+    p = Path(path)
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        pass
+    except PermissionError as exc:
+        raise ProjectDirError(
+            p,
+            f"权限不足（{exc}）。请确认父目录可写、未被杀毒软件/其它进程占用，"
+            "或换一个可写路径（如 D:\\proj\\<name>）",
+        ) from exc
+    except OSError as exc:
+        raise ProjectDirError(p, f"{exc}") from exc
+    if not p.is_dir():
+        raise ProjectDirError(p, "路径已存在但不是目录（无法作为工作区）")
 
 
 @dataclass(frozen=True)
@@ -32,6 +67,7 @@ class AgentProfile:
     deny: tuple[str, ...] = ()
     role_prompt: str = ""                      # 系统提示里的角色段
     max_parallel_tool_calls: int = 4
+    provider: str = "deepseek"                 # LLM provider（测试可用 mock）
 
 
 PROFILES: tuple[AgentProfile, ...] = (
@@ -69,55 +105,84 @@ def profile_by_id(profile_id: str) -> AgentProfile | None:
     return None
 
 
-def build_agents(ctx: Any, *, workspace: Path,
-                 profiles: tuple[AgentProfile, ...] | None = None) -> dict[str, Any]:
-    """按档案列表创建 agent，返回 {id: AgentHandle}。
+def build_agent(ctx: Any, *, project_root: Path, profile: AgentProfile,
+                project_id: str = "", session_id: str | None = None) -> Any:
+    """建单个 agent（多项目 / 懒加载用）。
 
-    - 建 ``<workspace>/<profile.cwd>`` 目录（meta["cwd"] 入 agent.meta）
-    - ``agent.ctx.tools.restrict(allow=..., deny=...)``（仅当 allow/deny 非空）
-    - ``system_prompt.section(PromptSection(...), scope=agent)``（仅当 role_prompt 非空）
+    - ``session_id`` 默认 ``f"{project_id}/{profile.id}"``（``project_id`` 空时用
+      ``profile.id``，兼容旧的全局 A/B）；
+    - cwd = ``project_root``（**项目里输入什么路径就是什么路径**，不再拼
+      ``<profile.cwd>`` 子目录）；自动创建该目录本身；
+    - 工具可见性：``agent.ctx.tools.restrict(allow=..., deny=...)``（scoped）；
+    - 系统提示角色段：``system_prompt.section(..., scope=agent)``（scoped）。
     """
     from pyagent.agent.types import AgentOptions, CreateAgentOptions
     from pyagent.prompt.types import PromptSection
 
-    workspace = Path(workspace)
-    handles: dict[str, Any] = {}
+    sid = session_id or (f"{project_id}/{profile.id}" if project_id else profile.id)
+    cwd = Path(project_root).resolve()
+    ensure_dir(cwd)
+
+    meta: dict[str, Any] = {"cwd": str(cwd), "role": profile.id}
+    if project_id:
+        meta["project"] = project_id
+    handle = ctx.agents.create(CreateAgentOptions(
+        session_id=sid,
+        meta=meta,
+        options=AgentOptions(
+            provider=profile.provider,
+            model=profile.model,
+            max_parallel_tool_calls=profile.max_parallel_tool_calls,
+        ),
+    ))
+    agent = handle.agent
+
+    # ① 工具可见性（scoped restriction，只影响这个 agent）
+    if profile.allow or profile.deny:
+        try:
+            agent.ctx.tools.restrict(
+                allow=list(profile.allow) or None,
+                deny=list(profile.deny) or None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("restrict tools for agent %s failed: %s", sid, exc)
+
+    # ② 系统提示角色段（scoped，同名遮蔽 global）
+    if profile.role_prompt:
+        try:
+            ctx.try_resolve("system_prompt").section(
+                PromptSection(name=f"role_{profile.id}", order=0, text=profile.role_prompt),
+                scope=agent,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("add role prompt for agent %s failed: %s", sid, exc)
+
+    return handle
+
+
+def build_project(ctx: Any, project_root: Path, project_id: str,
+                  profiles: tuple[AgentProfile, ...] | None = None) -> dict[str, AgentHandle]:
+    """建一个项目的全部档案 agent，返回 ``{profile.id: AgentHandle}``。"""
+    root = Path(project_root)
+    out: dict[str, AgentHandle] = {}
     for p in (profiles if profiles is not None else PROFILES):
-        cwd = (workspace / p.cwd).resolve()
-        cwd.mkdir(parents=True, exist_ok=True)
-        handle = ctx.agents.create(CreateAgentOptions(
-            session_id=p.id,
-            meta={"cwd": str(cwd), "role": p.id},
-            options=AgentOptions(
-                provider="deepseek",
-                model=p.model,
-                max_parallel_tool_calls=p.max_parallel_tool_calls,
-            ),
-        ))
-        agent = handle.agent
+        out[p.id] = build_agent(ctx, project_root=root, profile=p, project_id=project_id)
+    return out
 
-        # ① 工具可见性（scoped restriction，只影响这个 agent）
-        if p.allow or p.deny:
-            try:
-                agent.ctx.tools.restrict(
-                    allow=list(p.allow) or None,
-                    deny=list(p.deny) or None,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("restrict tools for agent %s failed: %s", p.id, exc)
 
-        # ② 系统提示角色段（scoped，同名遮蔽 global）
-        if p.role_prompt:
-            try:
-                ctx.try_resolve("system_prompt").section(
-                    PromptSection(name=f"role_{p.id}", order=0, text=p.role_prompt),
-                    scope=agent,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("add role prompt for agent %s failed: %s", p.id, exc)
+def build_agents(ctx: Any, *, workspace: Path,
+                 profiles: tuple[AgentProfile, ...] | None = None) -> dict[str, Any]:
+    """按档案列表创建 agent（兼容旧的单 workspace 行为）。
 
-        handles[p.id] = handle
-    return handles
+    返回 ``{profile.id: AgentHandle}``，session_id 仍用 ``profile.id``（A/B）。
+    旧的单 workspace 行为保留 ``<workspace>/<profile.cwd>``（A 在 ``workspace/A``、B 在
+    ``workspace/B``）；多项目的 ``build_agent`` 则直接用 ``project_root``。
+    """
+    ws = Path(workspace)
+    out: dict[str, AgentHandle] = {}
+    for p in (profiles if profiles is not None else PROFILES):
+        out[p.id] = build_agent(ctx, project_root=ws / p.cwd, profile=p, project_id="")
+    return out
 
 
 async def dispose_agents(handles: dict[str, Any]) -> None:

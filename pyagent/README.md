@@ -27,6 +27,7 @@ pyagent/
 │   ├── skill/       技能：目录注入 + skill 加载 + create_skill 自动创建
 │   ├── plan/        计划模式：/plan 命令 + exit_plan_mode 工具 + 方案评审闸门
 │   ├── subagent/    子代理：spawn/fork 委派 + 控制工具 + 血缘 + 摘要回传
+│   ├── projects.py  多项目：p1/p2 自增 + 懒加载 A/B + 并行 + 恢复
 │   ├── server/      FastAPI + SSE 的 Web 服务
 │   └── cli.py       命令行入口（python -m pyagent.cli）
 ├── tests/           pytest 测试（258 条）
@@ -54,6 +55,7 @@ pyagent/
 | skill | `ctx.skills` | 目录注入（`<available_skills>`）、`skill` 加载、`create_skill` 自动创建 |
 | plan | `ctx.plan_mode` | 计划模式：`/plan` 命令、`plan/mode` 事件、`exit_plan_mode` 工具、写工具闸门 |
 | subagent | `ctx.subagents` | 子代理：spawn/fork 委派、`send_message`/`interrupt_agent`/`list_agents`、血缘目录、结算摘要回传 |
+| projects | `ctx.projects` | 多项目：p1/p2 自增、每项目一组 A/B（懒加载）、项目间写隔离、并行、重启恢复 |
 | server | `ctx.web_server` | 路由、SSE、审批往返、回环限制 |
 
 ---

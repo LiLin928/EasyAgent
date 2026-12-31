@@ -77,11 +77,11 @@ export class EventStream {
   }
 }
 
-export async function postPrompt(text: string, agent?: string): Promise<void> {
+export async function postPrompt(text: string, agent?: string, project?: string): Promise<void> {
   await fetch('/api/prompt', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(agent ? { text, agent } : { text }),
+    body: JSON.stringify({ text, ...(agent ? { agent } : {}), ...(project ? { project } : {}) }),
   })
 }
 
@@ -103,15 +103,23 @@ export async function postCancel(agent?: string): Promise<void> {
   })
 }
 
-export async function fetchSession(agent?: string): Promise<any[]> {
-  const url = agent ? `/api/session?agent=${encodeURIComponent(agent)}` : '/api/session'
+export async function fetchSession(agent?: string, project?: string): Promise<any[]> {
+  const params = new URLSearchParams()
+  if (agent) params.set('agent', agent)
+  if (project) params.set('project', project)
+  const qs = params.toString()
+  const url = qs ? `/api/session?${qs}` : '/api/session'
   const res = await fetch(url)
   const data = await res.json()
   return data.events ?? []
 }
 
-export async function fetchTrace(agent?: string): Promise<{ messages: any[]; stats: any }> {
-  const url = agent ? `/api/trace?agent=${encodeURIComponent(agent)}` : '/api/trace'
+export async function fetchTrace(agent?: string, project?: string): Promise<{ messages: any[]; stats: any }> {
+  const params = new URLSearchParams()
+  if (agent) params.set('agent', agent)
+  if (project) params.set('project', project)
+  const qs = params.toString()
+  const url = qs ? `/api/trace?${qs}` : '/api/trace'
   const res = await fetch(url)
   return await res.json()
 }
@@ -134,4 +142,25 @@ export async function fetchSubagents(agent?: string): Promise<SubagentRow[]> {
   const res = await fetch(url)
   const data = await res.json()
   return data.subagents ?? []
+}
+
+export interface ProjectRow {
+  id: string
+  root: string
+  name?: string
+}
+
+export async function fetchProjects(): Promise<ProjectRow[]> {
+  const res = await fetch('/api/projects')
+  const data = await res.json()
+  return data.projects ?? []
+}
+
+export async function createProject(root: string, name?: string): Promise<ProjectRow> {
+  const res = await fetch('/api/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(name ? { root, name } : { root }),
+  })
+  return await res.json()
 }

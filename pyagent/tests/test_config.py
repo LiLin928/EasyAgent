@@ -58,6 +58,7 @@ def test_empty_root_plus_three_bundles_produces_full_tree():
         "kernel", "session", "llm", "tools", "agent", "prompt", "skill",
         "plan",
         "subagent",
+        "projects",
         "sandbox", "approval", "fs",
         "server", "web",
     ]

@@ -39,6 +39,23 @@ class WebRuntime:
         except Exception:  # noqa: BLE001 – 多 WebRuntime 共享同一 ctx 时忽略重复注册
             pass
 
+    # ------------------------------------------------------------------ 多项目路由
+
+    def _project_agent(self, project: str, agent_id: str | None = None) -> Any:
+        """按 project 解析 agent（懒加载：首次访问才建）。"""
+        projects = self.ctx.try_resolve("projects")
+        if projects is None:
+            return None
+        if projects.get(project) is None:
+            return None
+        return projects.agent(project, agent_id or "A")
+
+    def project_agent(self, project: str | None = None, agent_id: str | None = None) -> Any:
+        """有 project → 项目的 agent（懒加载）；无 project → 旧行为。"""
+        if project:
+            return self._project_agent(project, agent_id)
+        return self.agent(agent_id)
+
     # ------------------------------------------------------------------ 会话 / agent
 
     def set_session_id(self, session_id: str) -> None:
@@ -58,8 +75,10 @@ class WebRuntime:
             return agent_id
         return self.session_id
 
-    def agent(self, agent_id: str | None = None) -> Any:
-        """取目标 agent（默认当前会话）；多智能体时按 agent_id 切换。"""
+    def agent(self, agent_id: str | None = None, *, project: str | None = None) -> Any:
+        """取目标 agent（默认当前会话；有 project 时按项目懒加载）。"""
+        if project:
+            return self._project_agent(project, agent_id)
         agents = self.ctx.try_resolve("agents")
         if agents is None:
             return None
@@ -68,8 +87,11 @@ class WebRuntime:
             return None
         return agents.get(sid)
 
-    def session(self, agent_id: str | None = None) -> Any:
-        """取目标会话（默认当前会话）。"""
+    def session(self, agent_id: str | None = None, *, project: str | None = None) -> Any:
+        """取目标会话（默认当前会话；有 project 时取该项目 agent 的会话）。"""
+        if project:
+            agent = self._project_agent(project, agent_id)
+            return getattr(agent, "session", None) if agent is not None else None
         sessions = self.ctx.try_resolve("sessions")
         if sessions is None:
             return None
@@ -135,9 +157,9 @@ class WebRuntime:
 
     # ------------------------------------------------------------------ 轨迹数据
 
-    def trace(self, agent_id: str | None = None) -> dict[str, Any]:
+    def trace(self, agent_id: str | None = None, *, project: str | None = None) -> dict[str, Any]:
         """当前上下文快照：模型实际会收到的 messages（derive_messages）+ 统计。"""
-        sess = self.session(agent_id)
+        sess = self.session(agent_id, project=project)
         if sess is None:
             return {"messages": [], "stats": {"events": 0}}
         from pyagent.session.persistence import _to_jsonable

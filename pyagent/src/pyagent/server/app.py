@@ -40,17 +40,28 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
     rt = runtime or WebRuntime(ctx)
     app = FastAPI(title="pyagent")
 
+    def _project_dir_errors() -> tuple[type[BaseException], ...]:
+        """项目目录相关的异常类型（懒加载建 agent 失败时可读地返回 409）。"""
+        from pyagent.agent_profiles import ProjectDirError
+
+        return (ProjectDirError,)
+
     # ------------------------------------------------------------------ POST /api/prompt
 
     @app.post("/api/prompt")
     async def post_prompt(request: Request) -> JSONResponse:
         """POST /api/prompt：把文本作为用户消息入队，立即返回 202。
 
-        body 可带 ``agent``（多智能体时指定 A/B；缺省 = 当前会话）。
+        body 可带 ``agent``（多智能体时指定 A/B；缺省 = 当前会话）与
+        ``project``（多项目：如 ``p1``，缺省 = 旧的单 workspace 行为）。
         """
         body = await _read_json(request)
         text = body.get("text", "")
-        agent = rt.agent(body.get("agent"))
+        project = body.get("project")
+        try:
+            agent = rt.agent(body.get("agent"), project=project)
+        except _project_dir_errors() as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         if agent is None:
             return JSONResponse({"error": "no active agent"}, status_code=409)
         # 计划模式命令：/plan、/plan off、/plan <message>（服务端识别，多客户端共用）
@@ -85,15 +96,64 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
         """GET /api/agents：列出当前已注册的 agent id（多智能体下拉用）。"""
         return JSONResponse({"agents": [{"id": a} for a in rt.agent_ids()]})
 
+    # ------------------------------------------------------------------ 多项目
+
+    @app.get("/api/projects")
+    async def get_projects() -> JSONResponse:
+        """GET /api/projects：列出已有项目（不创建/不加载 agent）。"""
+        svc = ctx.try_resolve("projects")
+        if svc is None:
+            return JSONResponse({"projects": []})
+        return JSONResponse({"projects": [p.to_dict() for p in svc.list()]})
+
+    @app.post("/api/projects")
+    async def post_project(request: Request) -> JSONResponse:
+        """POST /api/projects：新建项目（body ``{root, name?}``；root 必填）。"""
+        svc = ctx.try_resolve("projects")
+        if svc is None:
+            return JSONResponse({"error": "projects service unavailable"}, status_code=409)
+        body = await _read_json(request)
+        root = str(body.get("root") or "").strip()
+        if not root:
+            return JSONResponse({"error": "root is required"}, status_code=400)
+        name = str(body.get("name") or "")
+        try:
+            project = svc.create(root, name)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(project.to_dict(), status_code=201)
+
+    @app.delete("/api/projects/{project_id}")
+    async def delete_project(project_id: str) -> JSONResponse:
+        """DELETE /api/projects/{id}：删除项目记录（释放其 agent，不删磁盘文件）。"""
+        svc = ctx.try_resolve("projects")
+        if svc is None:
+            return JSONResponse({"error": "projects service unavailable"}, status_code=409)
+        ok = svc.remove(project_id)
+        return JSONResponse({"ok": ok})
+
+    @app.get("/api/projects/{project_id}/agents")
+    async def get_project_agents(project_id: str) -> JSONResponse:
+        """GET /api/projects/{id}/agents：该项目已加载的 agent id（不触发懒加载）。"""
+        svc = ctx.try_resolve("projects")
+        if svc is None:
+            return JSONResponse({"agents": []})
+        if svc.get(project_id) is None:
+            return JSONResponse({"error": "unknown project"}, status_code=404)
+        return JSONResponse({"agents": [{"id": a} for a in svc.loaded_agents(project_id)]})
+
     # ------------------------------------------------------------------ GET /api/subagents
 
     @app.get("/api/subagents")
-    async def get_subagents(agent: str | None = None) -> JSONResponse:
-        """GET /api/subagents?agent=：返回目标 agent 的直接子级目录（父日志 catalog）。"""
+    async def get_subagents(agent: str | None = None, project: str | None = None) -> JSONResponse:
+        """GET /api/subagents?agent=&project=：返回目标 agent 的直接子级目录（父日志 catalog）。"""
         svc = ctx.try_resolve("subagents")
         if svc is None:
             return JSONResponse({"subagents": []})
-        target = rt.agent(agent)
+        try:
+            target = rt.agent(agent, project=project)
+        except _project_dir_errors() as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         session = getattr(target, "session", None) if target is not None else None
         if session is None:
             return JSONResponse({"subagents": []})
@@ -124,9 +184,12 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
     # ------------------------------------------------------------------ GET /api/session
 
     @app.get("/api/session")
-    async def get_session(agent: str | None = None) -> JSONResponse:
-        """GET /api/session?agent=：返回目标会话全部事件（刷新恢复；带 session_id）。"""
-        sess = rt.session(agent)
+    async def get_session(agent: str | None = None, project: str | None = None) -> JSONResponse:
+        """GET /api/session?agent=&project=：返回目标会话全部事件（刷新恢复；带 session_id）。"""
+        try:
+            sess = rt.session(agent, project=project)
+        except _project_dir_errors() as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         if sess is None:
             return JSONResponse({"events": []})
         from pyagent.session.persistence import event_to_dict
@@ -137,9 +200,12 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
     # ------------------------------------------------------------------ GET /api/trace
 
     @app.get("/api/trace")
-    async def get_trace(agent: str | None = None) -> JSONResponse:
-        """GET /api/trace?agent=：目标 agent 的上下文快照（derive_messages）+ 统计。"""
-        return JSONResponse(rt.trace(agent))
+    async def get_trace(agent: str | None = None, project: str | None = None) -> JSONResponse:
+        """GET /api/trace?agent=&project=：目标 agent 的上下文快照（derive_messages）+ 统计。"""
+        try:
+            return JSONResponse(rt.trace(agent, project=project))
+        except _project_dir_errors() as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
 
     # ------------------------------------------------------------------ POST /api/approval/{id}
 
@@ -155,9 +221,12 @@ def create_app(ctx: Any, runtime: WebRuntime | None = None, *,
 
     @app.post("/api/cancel")
     async def post_cancel(request: Request) -> JSONResponse:
-        """POST /api/cancel：取消目标 agent 轮次（body 可带 agent）。"""
+        """POST /api/cancel：取消目标 agent 轮次（body 可带 agent / project）。"""
         body = await _read_json(request)
-        agent = rt.agent(body.get("agent"))
+        try:
+            agent = rt.agent(body.get("agent"), project=body.get("project"))
+        except _project_dir_errors() as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         if agent is None:
             return JSONResponse({"error": "no active agent"}, status_code=409)
         agent.cancel({"kind": "user"})

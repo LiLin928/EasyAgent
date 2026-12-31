@@ -8,7 +8,10 @@ import {
   fetchSession,
   fetchTrace,
   fetchAgents,
+  fetchProjects,
+  createProject,
   type StreamHandlers,
+  type ProjectRow,
 } from './api'
 import { reduce, foldEvents, foldPlanMode, foldSubagents, type ConversationNode, type SubagentNode } from './reducer'
 import { traceRows, filterRows } from './trace'
@@ -26,6 +29,25 @@ const subagents = ref<SubagentNode[]>([])
 // ---- 多智能体：A/B 选择 ----
 const agents = ref<string[]>([])
 const activeAgent = ref<string>('A')
+
+// ---- 多项目 ----
+const projects = ref<ProjectRow[]>([])
+const activeProject = ref<string>('')
+const showNewProject = ref(false)
+const newProjectRoot = ref('')
+const newProjectName = ref('')
+const projectError = ref('')
+
+/** 传给后端 API 的 agent 参数：有项目时是 profile（A/B，后端按 project 解析），否则是完整 session id。 */
+function apiAgent(): string {
+  return activeAgent.value || 'A'
+}
+
+/** 当前会话 id：有项目时为 <project>/<agent>，否则 <agent>（SSE 事件 session_id 用）。 */
+function currentSessionId(): string {
+  if (activeProject.value) return `${activeProject.value}/${activeAgent.value || 'A'}`
+  return activeAgent.value || 'A'
+}
 
 // ---- 轨迹面板状态 ----
 const events = ref<any[]>([])            // 原始会话事件（轨迹面板用）
@@ -51,7 +73,7 @@ function toggleExpand(seq: number) {
 async function loadContext() {
   contextLoading.value = true
   try {
-    contextData.value = await fetchTrace(activeAgent.value || undefined)
+    contextData.value = await fetchTrace(apiAgent(), activeProject.value || undefined)
   } finally {
     contextLoading.value = false
   }
@@ -67,8 +89,8 @@ let streamingActive = ref(false)
 
 const handlers: StreamHandlers = {
   onSession(event: any) {
-    // 多 agent：只处理当前选中 agent 的事件
-    if (event.session_id && activeAgent.value && event.session_id !== activeAgent.value) return
+    // 多 agent / 多项目：只处理当前选中会话的事件
+    if (event.session_id && event.session_id !== currentSessionId()) return
     // 轨迹面板：追加原始事件
     events.value = [...events.value, event]
     if (event.type === 'assistant/message') {
@@ -89,7 +111,7 @@ const handlers: StreamHandlers = {
     pendingApproval.value = approval
   },
   onChunk(chunk: any) {
-    if (chunk.agent_id && activeAgent.value && chunk.agent_id !== activeAgent.value) return
+    if (chunk.agent_id && chunk.agent_id !== currentSessionId()) return
     if (chunk.type === 'reasoning') return // 推理增量暂不显示在对话气泡
     streamingActive.value = true
     if (chunk.text) streamingText.value += chunk.text
@@ -100,13 +122,24 @@ async function send() {
   const text = input.value.trim()
   if (!text) return
   input.value = ''
-  await postPrompt(text, activeAgent.value || undefined)
+  const body: any = { text }
+  if (activeProject.value) body.project = activeProject.value
+  body.agent = activeAgent.value || undefined
+  await postPromptBody(body)
+}
+
+async function postPromptBody(body: any) {
+  await fetch('/api/prompt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 async function answer(approval: any, outcome: string) {
   if (approval.review_kind === 'plan' && outcome === 'rejected' && planFeedback.value.trim()) {
     // 把用户反馈作为下一条用户消息提交；同时拒绝本次评审，模型会据此修订并重新提交
-    await postPrompt(`用户反馈（继续修改方案）：${planFeedback.value.trim()}`, activeAgent.value || undefined)
+    await postPromptBody({ text: `用户反馈（继续修改方案）：${planFeedback.value.trim()}`, agent: activeAgent.value || undefined, project: activeProject.value || undefined })
   }
   const ok = await postApproval(approval.id, outcome)
   if (!ok) {
@@ -119,22 +152,26 @@ async function answer(approval: any, outcome: string) {
 }
 
 async function exitPlanMode() {
-  await postPrompt('/plan off', activeAgent.value || undefined)
+  await postPromptBody({ text: '/plan off', agent: activeAgent.value || undefined, project: activeProject.value || undefined })
 }
 
 async function cancel() {
-  await postCancel(activeAgent.value || undefined)
+  await fetch('/api/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agent: activeAgent.value || undefined, project: activeProject.value || undefined }),
+  })
 }
 
 async function switchAgent() {
-  // 切换 agent：关流 → 清状态 → 拉该 agent 会话 → 重连 SSE
+  // 切换 agent / 项目：关流 → 清状态 → 拉该会话 → 重连 SSE
   if (stream) stream.close()
   nodes.value = []
   events.value = []
   streamingActive.value = false
   streamingText.value = ''
   pendingApproval.value = null
-  const initial = await fetchSession(activeAgent.value || undefined)
+  const initial = await fetchSession(apiAgent(), activeProject.value || undefined)
   events.value = initial
   nodes.value = foldEvents(initial)
   const plan = foldPlanMode(initial)
@@ -144,6 +181,42 @@ async function switchAgent() {
   const lastSeq = initial.length ? initial[initial.length - 1].seq : 0
   stream = new EventStream(handlers)
   stream.connect(lastSeq)
+}
+
+function switchProject() {
+  void switchAgent()
+}
+
+async function refreshProjects() {
+  try {
+    const rows = await fetchProjects()
+    projects.value = rows
+    if (rows.length && !rows.some(p => p.id === activeProject.value)) {
+      activeProject.value = rows[0].id
+    }
+  } catch {
+    projects.value = []
+  }
+}
+
+async function submitNewProject() {
+  projectError.value = ''
+  const root = newProjectRoot.value.trim()
+  if (!root) {
+    projectError.value = 'root 必填'
+    return
+  }
+  try {
+    const p = await createProject(root, newProjectName.value.trim() || undefined)
+    await refreshProjects()
+    activeProject.value = p.id
+    showNewProject.value = false
+    newProjectRoot.value = ''
+    newProjectName.value = ''
+    await switchProject()
+  } catch (e: any) {
+    projectError.value = e?.message || '创建失败'
+  }
 }
 
 onMounted(async () => {
@@ -157,8 +230,9 @@ onMounted(async () => {
   } catch {
     // 单 agent 环境（旧接口）→ 保持默认
   }
+  await refreshProjects()
   // 刷新恢复：从 /api/session 拉全量事件 → 折叠 → 从最后 seq 开始 SSE
-  const initial = await fetchSession(activeAgent.value || undefined)
+  const initial = await fetchSession(apiAgent(), activeProject.value || undefined)
   events.value = initial
   nodes.value = foldEvents(initial)
   const plan = foldPlanMode(initial)
@@ -182,6 +256,10 @@ onUnmounted(() => {
       <header>
         <h1>pyagent</h1>
         <span class="status" :class="status">{{ status }}</span>
+        <select v-if="projects.length" v-model="activeProject" @change="switchProject" class="project-select">
+          <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.id }} · {{ p.name || p.id }}</option>
+        </select>
+        <button class="project-add" @click="showNewProject = !showNewProject">＋项目</button>
         <select v-if="agents.length > 1" v-model="activeAgent" @change="switchAgent" class="agent-select">
           <option v-for="a in agents" :key="a" :value="a">智能体 {{ a }}</option>
         </select>
@@ -192,6 +270,17 @@ onUnmounted(() => {
           轨迹 {{ traceCollapsed ? '▸' : '◂' }}
         </button>
       </header>
+
+      <div v-if="showNewProject" class="project-form">
+        <input v-model="newProjectRoot" placeholder="项目根目录（必填，如 D:/proj/a）" />
+        <input v-model="newProjectName" placeholder="显示名（可选）" />
+        <button @click="submitNewProject">创建</button>
+        <button @click="showNewProject = false">取消</button>
+      </div>
+      <div v-if="projectError" class="plan-banner error">
+        <span>{{ projectError }}</span>
+        <button @click="projectError = ''">知道了</button>
+      </div>
 
       <main class="conversation">
         <div v-for="n in nodes" :key="n.seq" class="node" :class="n.kind">
@@ -362,6 +451,11 @@ pre { margin: 4px 0; padding: 4px; background: #fafafa; overflow-x: auto; }
 .plan-banner { display: flex; align-items: center; gap: 8px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 6px; padding: 6px 10px; font-size: 12px; margin: 0 0 8px; }
 .plan-banner.error { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
 .plan-banner button { margin-left: auto; font-size: 12px; }
+.project-select { font-size: 13px; padding: 2px 6px; }
+.project-add { font-size: 12px; padding: 2px 8px; }
+.project-form { display: flex; gap: 6px; margin: 0 0 8px; }
+.project-form input { flex: 1; font-size: 12px; padding: 4px 6px; }
+.project-form button { font-size: 12px; }
 .plan-error { color: #b91c1c; font-size: 12px; margin-top: 6px; }
 .composer { display: flex; gap: 8px; padding: 8px 0; }
 .composer input { flex: 1; padding: 8px; }

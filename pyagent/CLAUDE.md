@@ -131,6 +131,7 @@ pyagent/
 │   ├── fs/                # 先读后改 + CAS
 │   ├── plan/              # 计划模式：/plan + exit_plan_mode + 方案评审闸门
 │   ├── subagent/          # 子代理：spawn/fork 委派 + 控制工具 + 血缘 + 摘要回传
+│   ├── projects.py        # 多项目：p1/p2 自增 + 懒加载 A/B + 并行 + 恢复
 │   ├── server/            # FastAPI + SSE
 │   ├── subprocess/        # 唯一进程入口
 │   └── shell/             # 命令语义（resolve → Spec）

@@ -42,3 +42,6 @@
       config:
         max_depth: 1
         max_active_subagents: 8
+    - id: projects
+      name: pyagent.projects
+      config: {}
